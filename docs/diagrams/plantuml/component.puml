@@ -1,0 +1,87 @@
+@startuml component
+title HiveMind Emulator — Component Diagram
+
+skinparam componentStyle uml2
+skinparam shadowing false
+skinparam defaultFontName Sans
+skinparam nodesep 40
+skinparam ranksep 50
+
+actor "Operator" as Operator
+
+package "Hive Emulator (lecturer)" {
+  [Map Client] as Map
+  [Communication Control] as CC
+  queue "Redis\nchannel HiveChannel" as Redis
+}
+
+[BMS (KPI-DDS)] as Bms
+
+package "HiveMind Emulator (this project)" {
+  component "cc-gateway" as Gateway {
+    portin "HTTP(S) /api/v1/command" as GwHttp
+    [Command Router\n(request-reply,\ncorrelation IDs)] as Router
+    [Session Registry\n(HiveID → session)] as Registry
+    [Hive Session\n(one per stream)] as Session
+    [Hive Pinger\n(CC-9)] as GwPinger
+    [CC Client] as GwCc
+    portout "gRPC + mTLS (HiveLink)" as GwGrpc
+  }
+
+  component "hivemind ×N" as Hive {
+    [Link\n(gRPC stream | HTTP)] as Link
+    [Connector\n(backon: backoff + jitter)] as Connector
+    [CC Pinger\n(10 failures → Error)] as Pinger
+    [Command Handler] as Handler
+    [Telemetry Scheduler] as Telemetry
+    [Route Executor\n(EW avoidance)] as Route
+    [Movement Engine\n(speed × dt, great circle)] as Movement
+    [Hive State\n(single owner)] as State
+    [Local API\n/ping, /state, /telemetry] as LocalApi
+  }
+
+  file "config.toml + env" as Config
+}
+
+package "Observability" {
+  [Grafana LGTM\n(OTel Collector, Tempo,\nPrometheus, Loki, Grafana)] as Lgtm
+}
+
+' lecturer system and BMS
+Operator --> Map : zones, move, stop
+Map --> CC : HTTP client API
+CC --> Redis : PUBLISH hive events
+Redis --> Bms : SUBSCRIBE
+
+' CC <-> cc-gateway
+CC --> GwHttp : POST /command\n(HiveIP = gateway)
+GwHttp --> Router
+Router --> Registry : find session
+Registry --> Session
+GwPinger --> Registry : ping all hives
+Session --> GwCc : connect, telemetry,\nCC liveness probe
+GwCc --> CC : POST /hive/connect, /hive/telemetry,\nGET /client/area
+Session --> GwGrpc
+
+' cc-gateway <-> hivemind
+GwGrpc <--> Link : bidi stream: connect, commands + replies,\ntelemetry, ping
+Link ..> CC : direct mode (transport = http)
+
+' hivemind internals
+Config --> Connector
+Connector --> Link : open
+Pinger --> Link : ping
+Pinger --> Connector : reconnect on Error
+Link --> Handler : commands
+Handler --> Route : Move
+Handler --> State : Stop, EW zones
+Route --> Movement : legs
+Movement --> State : position
+Telemetry --> State : read
+Telemetry --> Link : telemetry
+LocalApi --> State
+
+' observability
+Gateway ..> Lgtm : OTLP
+Hive ..> Lgtm : OTLP
+@enduml
