@@ -1,3 +1,6 @@
+# Environment configs
+**/.env
+
 # Any logs
 *.log
 
