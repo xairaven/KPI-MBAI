@@ -1,0 +1,53 @@
+@startuml sequence-command
+title Command from Communication Control: request-reply through cc-gateway (HM-4 … HM-6)
+
+skinparam shadowing false
+skinparam defaultFontName Sans
+autonumber
+
+actor "Operator" as Operator
+participant "Map Client" as Map
+participant "Communication\nControl" as CC
+queue "Redis\nHiveChannel" as Redis
+participant "cc-gateway" as Gateway
+participant "hivemind" as Hive
+
+Operator -> Map : move hive 1 to a point
+Map -> CC : PATCH /api/v1/client/hive\n{Hives: ["1"], Destination}
+CC -> Map : 202 Accepted
+
+CC -> Gateway : POST /api/v1/command\n{commandType: "Move", Destination}
+Gateway -> Gateway : find session of hive 1,\nnew correlation_id
+
+alt hive connected
+  Gateway -> Hive : CommandRequest {correlation_id, Move}
+  alt Move
+    Hive -> Hive : plan route around EW zones
+    Hive -> Hive : state = Move (HM-5)
+  else Stop
+    Hive -> Hive : cancel route, state = Stop (HM-6)
+  else SetInterference / DeleteInterference
+    Hive -> Hive : update EW zones,\nre-plan route if moving
+  end
+  Hive -> Gateway : CommandReply {correlation_id, telemetry}
+  Gateway -> CC : 200 {telemetry}
+  CC -> Redis : PUBLISH Move event
+else hive not connected or no reply in time
+  Gateway -> CC : 503 / 504
+  note right of CC : CC publishes nothing\nwhen the command failed
+end
+
+loop every movement tick (dt)
+  Hive -> Hive : step = speed × dt along the great circle
+  alt end of the current leg
+    Hive -> Hive : start the next leg
+  else end of the route
+    Hive -> Hive : state = Stop
+  end
+end
+
+note over CC, Hive
+  Direct mode (transport = http): CC calls POST /api/v1/command on the hive itself,
+  the hive answers 200 with its telemetry in the body.
+end note
+@enduml

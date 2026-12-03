@@ -1,0 +1,45 @@
+@startuml sequence-ping
+title Health check in both directions (HM-8, HM-9, CC-9)
+
+skinparam shadowing false
+skinparam defaultFontName Sans
+autonumber
+
+participant "hivemind" as Hive
+participant "cc-gateway" as Gateway
+participant "Communication\nControl" as CC
+
+== Hive → CC (HM-9) ==
+
+loop every PingIntervalMs
+  Hive -> Gateway : Ping {hive_id, timestamp}
+  Gateway -> CC : GET /api/v1/client/area (liveness probe)
+  alt CC answers
+    CC -> Gateway : 200
+    Gateway -> Hive : Pong {status: OK, timestamp}
+    Hive -> Hive : failures = 0
+  else CC or gateway does not answer
+    Hive -> Hive : failures += 1
+    opt failures == 10
+      Hive -> Hive : state = Error
+      Hive -> Hive : reconnect (see the connection diagram)
+    end
+  end
+end
+
+note over Gateway, CC
+  The lecturer's CC has no ping endpoint, so a cheap read request
+  is used as the liveness probe. In direct mode the hive sends it itself.
+end note
+
+== Gateway → hive (HM-8, CC-9) ==
+
+loop every PingIntervalMs, for each session
+  Gateway -> Hive : Ping {timestamp}
+  alt hive answers
+    Hive -> Gateway : Pong {status: OK, timestamp}
+  else 10 pings without an answer
+    Gateway -> Gateway : close the stream,\nremove the session
+  end
+end
+@enduml

@@ -1,0 +1,44 @@
+@startuml sequence-connect
+title Connection to Communication Control with retry (HM-1, HM-2)
+
+skinparam shadowing false
+skinparam defaultFontName Sans
+autonumber
+
+participant "hivemind" as Hive
+participant "cc-gateway" as Gateway
+participant "Communication\nControl" as CC
+
+Hive -> Hive : load config.toml + env overrides
+Hive -> Hive : state = Connecting
+
+loop until connected (backoff 1 s → 2 s → 4 s … ≤ 30 s, with jitter)
+  Hive -> Gateway : open gRPC stream HiveLink (TLS handshake,\nclient certificate CN = HiveID)
+  alt gateway unreachable or TLS rejected
+    Gateway --x Hive : connection error
+    Hive -> Hive : wait backoff delay
+  else stream opened
+    Hive -> Gateway : Connect {hive_id, version}
+    Gateway -> Gateway : check certificate CN == hive_id
+    Gateway -> CC : POST /api/v1/hive/connect\n{HiveSchema, HiveIP = gateway, HivePort, HiveID}
+    alt CC unavailable (timeout, 5xx)
+      CC --x Gateway : error
+      Gateway -> Hive : ConnectFailed {UNAVAILABLE}
+      Hive -> Hive : wait backoff delay
+    else connected
+      CC -> Gateway : 200 {OperationalArea, Interferences}
+      Gateway -> Gateway : register session HiveID → stream
+      Gateway -> Hive : ConnectAck {area, speed, height,\nintervals, interferences}
+    end
+  end
+end
+
+Hive -> Hive : store initial state (HM-2):\narea, speed, height, intervals, EW zones
+Hive -> Hive : state = Stop
+Hive -> Hive : start telemetry scheduler,\nCC pinger, movement engine
+
+note over Hive, CC
+  Direct mode (transport = http): the hive sends POST /hive/connect itself
+  with HiveIP = its own address; the same retry loop applies.
+end note
+@enduml

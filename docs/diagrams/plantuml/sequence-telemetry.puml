@@ -1,0 +1,46 @@
+@startuml sequence-telemetry
+title Telemetry on schedule and on request (HM-3, HM-7)
+
+skinparam shadowing false
+skinparam defaultFontName Sans
+autonumber
+
+actor "User / test" as User
+participant "Communication\nControl" as CC
+queue "Redis\nHiveChannel" as Redis
+participant "cc-gateway" as Gateway
+participant "hivemind" as Hive
+
+== On schedule (every TelemetryIntervalMs) ==
+
+loop every TelemetryIntervalMs
+  Hive -> Hive : read state: location, speed, height, state
+  Hive -> Gateway : Telemetry {location, speed, height, state}
+  Gateway -> CC : POST /api/v1/hive/telemetry
+  alt known hive
+    CC -> Gateway : 200 {Timestamp}
+    CC -> Redis : PUBLISH telemetry
+    Gateway -> Hive : TelemetryAck
+  else CC restarted and forgot the hive
+    CC -> Gateway : 404
+    Gateway -> Hive : NOT_FOUND
+    Hive -> Hive : reconnect (see the connection diagram)
+  end
+end
+
+== On request ==
+
+alt GetTelemetry command (PDF protocol; the lecturer's CC never sends it)
+  CC -> Gateway : POST /api/v1/command {commandType: "GetTelemetry"}
+  Gateway -> Hive : CommandRequest {correlation_id, GetTelemetry}
+  Hive -> Gateway : CommandReply {correlation_id, telemetry}
+  Gateway -> CC : 200 {telemetry}
+else local trigger
+  User -> Hive : POST /api/v1/telemetry
+  Hive -> Gateway : Telemetry {...}
+  Gateway -> CC : POST /api/v1/hive/telemetry
+  CC -> Gateway : 200
+  Gateway -> Hive : TelemetryAck
+  Hive -> User : 200 {telemetry}
+end
+@enduml
