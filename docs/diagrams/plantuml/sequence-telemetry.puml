@@ -3,6 +3,7 @@ title Telemetry on schedule and on request (HM-3, HM-7)
 
 skinparam shadowing false
 skinparam defaultFontName Sans
+skinparam dpi 200
 autonumber
 
 actor "User / test" as User

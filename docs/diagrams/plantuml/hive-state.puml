@@ -3,6 +3,7 @@ title HiveMind state machine
 
 skinparam shadowing false
 skinparam defaultFontName Sans
+skinparam dpi 200
 
 [*] --> Connecting : start
 

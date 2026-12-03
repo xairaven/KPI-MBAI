@@ -1,6 +1,13 @@
 @startwbs wbs
 title HiveMind Emulator — Work Breakdown Structure
 
+<style>
+wbsDiagram {
+  FontName Sans
+}
+</style>
+skinparam dpi 200
+
 * HiveMind Emulator
 ** 1. Design (Lab 1)
 *** 1.1 Analyze the task, the PDF protocol\nand the lecturer's CC code

@@ -4,6 +4,7 @@ title HiveMind Emulator — Component Diagram
 skinparam componentStyle uml2
 skinparam shadowing false
 skinparam defaultFontName Sans
+skinparam dpi 200
 skinparam nodesep 40
 skinparam ranksep 50
 

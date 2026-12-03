@@ -3,6 +3,7 @@ title Command from Communication Control: request-reply through cc-gateway (HM-4
 
 skinparam shadowing false
 skinparam defaultFontName Sans
+skinparam dpi 200
 autonumber
 
 actor "Operator" as Operator

@@ -3,6 +3,7 @@ title Health check in both directions (HM-8, HM-9, CC-9)
 
 skinparam shadowing false
 skinparam defaultFontName Sans
+skinparam dpi 200
 autonumber
 
 participant "hivemind" as Hive

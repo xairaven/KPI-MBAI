@@ -3,6 +3,7 @@ title Connection to Communication Control with retry (HM-1, HM-2)
 
 skinparam shadowing false
 skinparam defaultFontName Sans
+skinparam dpi 200
 autonumber
 
 participant "hivemind" as Hive
