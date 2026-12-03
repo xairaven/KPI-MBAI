@@ -16,8 +16,8 @@ Operator -> Map : move hive 1 to a point
 Map -> CC : PATCH /api/v1/client/hive\n{Hives: ["1"], Destination}
 CC -> Map : 202 Accepted
 
-CC -> Gateway : POST /api/v1/command\n{commandType: "Move", Destination}
-Gateway -> Gateway : find session of hive 1,\nnew correlation_id
+CC -> Gateway : POST :6001/api/v1/command\n{commandType: "Move", Destination}
+Gateway -> Gateway : port 6001 → session of hive 1,\nnew correlation_id
 
 alt hive connected
   Gateway -> Hive : CommandRequest {correlation_id, Move}

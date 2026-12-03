@@ -1,0 +1,159 @@
+// HiveLink: the gRPC protocol between hivemind and cc-gateway.
+//
+// The hive is identified by the CN of its client certificate (mTLS);
+// cc-gateway rejects any message whose hive_id does not match it.
+// Numbers of HiveState match the HiveMindState enum of Communication Control.
+
+syntax = "proto3";
+
+package hivelink.v1;
+
+import "google/protobuf/timestamp.proto";
+
+service HiveLink {
+  // Long-lived bidirectional stream. The first hive message must be Connect;
+  // the gateway answers ConnectAck, or ends the stream with UNAVAILABLE when
+  // Communication Control cannot be reached. After that the gateway pushes
+  // commands and pings, the hive answers with CommandReply and PingReply.
+  rpc Session(stream HiveMessage) returns (stream GatewayMessage);
+
+  // Scheduled and on-demand telemetry (HM-3, HM-7).
+  // NOT_FOUND: Communication Control does not know the hive -> reconnect.
+  rpc SendTelemetry(Telemetry) returns (TelemetryAck);
+
+  // Liveness check of Communication Control (HM-9). The gateway answers
+  // only after its own probe of Communication Control succeeded.
+  rpc Ping(PingRequest) returns (PingReply);
+}
+
+// ---------- Stream envelopes ----------
+
+message HiveMessage {
+  oneof kind {
+    Connect connect = 1;
+    CommandReply command_reply = 2;
+    PingReply ping_reply = 3;
+  }
+}
+
+message GatewayMessage {
+  oneof kind {
+    ConnectAck connect_ack = 1;
+    Command command = 2;
+    PingRequest ping = 3;
+  }
+}
+
+// ---------- Connection (HM-1, HM-2) ----------
+
+message Connect {
+  string hive_id = 1;
+  string version = 2;
+}
+
+message ConnectAck {
+  OperationalArea area = 1;
+  repeated Interference interferences = 2;
+}
+
+message OperationalArea {
+  Location center = 1;
+  double radius_km = 2;
+  double initial_height = 3;
+  double speed = 4;
+  uint32 telemetry_interval_ms = 5;
+  uint32 ping_interval_ms = 6;
+}
+
+// ---------- Commands (HM-4 ... HM-7) ----------
+
+message Command {
+  // Request-reply: the hive copies it into CommandReply.
+  string correlation_id = 1;
+  google.protobuf.Timestamp issued_at = 2;
+  oneof kind {
+    Move move = 3;
+    Stop stop = 4;
+    GetTelemetry get_telemetry = 5;
+    SetInterference set_interference = 6;
+    DeleteInterference delete_interference = 7;
+  }
+}
+
+message Move {
+  Location destination = 1;
+  // Only in the PDF protocol; the lecturer's CC never sends it.
+  optional double height = 2;
+}
+
+message Stop {
+  bool immediately = 1;
+}
+
+message GetTelemetry {}
+
+message SetInterference {
+  Interference interference = 1;
+}
+
+message DeleteInterference {
+  string interference_id = 1;
+}
+
+message CommandReply {
+  string correlation_id = 1;
+  oneof result {
+    // The PDF protocol: the hive answers a command with its telemetry.
+    Telemetry telemetry = 2;
+    string error = 3;
+  }
+}
+
+// ---------- Telemetry (HM-3) ----------
+
+message Telemetry {
+  string hive_id = 1;
+  Location location = 2;
+  double speed = 3;
+  double height = 4;
+  HiveState state = 5;
+  google.protobuf.Timestamp timestamp = 6;
+}
+
+message TelemetryAck {
+  google.protobuf.Timestamp timestamp = 1;
+}
+
+// ---------- Ping (HM-8, HM-9, CC-9) ----------
+
+message PingRequest {
+  string hive_id = 1;
+  google.protobuf.Timestamp timestamp = 2;
+}
+
+message PingReply {
+  // Always "OK"; kept for parity with the PDF protocol.
+  string status = 1;
+  google.protobuf.Timestamp timestamp = 2;
+}
+
+// ---------- Shared types ----------
+
+message Location {
+  double latitude = 1;
+  double longitude = 2;
+}
+
+message Interference {
+  string id = 1;
+  double radius_km = 2;
+  Location location = 3;
+  google.protobuf.Timestamp created_at = 4;
+}
+
+enum HiveState {
+  HIVE_STATE_UNSPECIFIED = 0;
+  HIVE_STATE_STOP = 1;
+  HIVE_STATE_MOVE = 2;
+  HIVE_STATE_ERROR = 3;
+}

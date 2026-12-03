@@ -19,9 +19,9 @@ package "Hive Emulator (lecturer)" {
 
 package "HiveMind Emulator (this project)" {
   component "cc-gateway" as Gateway {
-    portin "HTTP(S) /api/v1/command" as GwHttp
+    portin "HTTP(S) /api/v1/command\n(port per hive)" as GwHttp
     [Command Router\n(request-reply,\ncorrelation IDs)] as Router
-    [Session Registry\n(HiveID → session)] as Registry
+    [Session Registry\n(HiveID ↔ port ↔ session)] as Registry
     [Hive Session\n(one per stream)] as Session
     [Hive Pinger\n(CC-9)] as GwPinger
     [CC Client] as GwCc
@@ -54,9 +54,9 @@ CC --> Redis : PUBLISH hive events
 Redis --> Bms : SUBSCRIBE
 
 ' CC <-> cc-gateway
-CC --> GwHttp : POST /command\n(HiveIP = gateway)
+CC --> GwHttp : POST /command\n(HiveIP = gateway,\nHivePort = hive's port)
 GwHttp --> Router
-Router --> Registry : find session
+Router --> Registry : port → session
 Registry --> Session
 GwPinger --> Registry : ping all hives
 Session --> GwCc : connect, telemetry,\nCC liveness probe

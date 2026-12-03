@@ -20,14 +20,16 @@ loop until connected (backoff 1 s → 2 s → 4 s … ≤ 30 s, with jitter)
   else stream opened
     Hive -> Gateway : Connect {hive_id, version}
     Gateway -> Gateway : check certificate CN == hive_id
-    Gateway -> CC : POST /api/v1/hive/connect\n{HiveSchema, HiveIP = gateway, HivePort, HiveID}
+    Gateway -> Gateway : allocate a port for the hive,\nstart HTTP listener on it
+    Gateway -> CC : POST /api/v1/hive/connect\n{HiveSchema, HiveIP = gateway,\nHivePort = allocated port, HiveID}
     alt CC unavailable (timeout, 5xx)
       CC --x Gateway : error
-      Gateway -> Hive : ConnectFailed {UNAVAILABLE}
+      Gateway -> Gateway : release the port
+      Gateway -> Hive : end stream: status UNAVAILABLE
       Hive -> Hive : wait backoff delay
     else connected
       CC -> Gateway : 200 {OperationalArea, Interferences}
-      Gateway -> Gateway : register session HiveID → stream
+      Gateway -> Gateway : register session\nHiveID ↔ port ↔ stream
       Gateway -> Hive : ConnectAck {area, speed, height,\nintervals, interferences}
     end
   end
