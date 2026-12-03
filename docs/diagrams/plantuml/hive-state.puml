@@ -1,0 +1,39 @@
+@startuml hive-state
+title HiveMind state machine
+
+skinparam shadowing false
+skinparam defaultFontName Sans
+
+[*] --> Connecting : start
+
+state Connecting : retry with backoff + jitter (HM-1)\nnot reported to CC (no connection)
+
+state Connected {
+  [*] --> Stop
+  Stop --> Move : Move command (HM-5)
+  Move --> Stop : Stop command (HM-6)
+  Move --> Stop : end of route reached
+  Move --> Move : next leg /\nEW zone changed → re-plan route
+  Stop --> Stop : EW zone changed,\nGetTelemetry
+}
+
+state Error : movement paused (hold position)\nreported to CC as State = 3
+
+Connecting --> Connected : ConnectAck / 200\n(store initial state, HM-2)
+Connected --> Error : 10 pings without an answer (HM-9)
+Connected --> Error : link to gateway lost
+Connected --> Connecting : telemetry → 404\n(CC forgot the hive)
+Error --> Connecting : start reconnect (HM-9)
+
+Connected --> [*] : shutdown (SIGTERM)
+Connecting --> [*] : shutdown (SIGTERM)
+Error --> [*] : shutdown (SIGTERM)
+
+note right of Connected
+  Reported to CC as State:
+  Stop = 1, Move = 2.
+  After a reconnect the hive keeps
+  its current position (no teleport
+  back to the initial location).
+end note
+@enduml

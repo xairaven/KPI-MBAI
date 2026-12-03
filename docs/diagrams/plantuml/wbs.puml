@@ -1,0 +1,48 @@
+@startwbs wbs
+title HiveMind Emulator — Work Breakdown Structure
+
+* HiveMind Emulator
+** 1. Design (Lab 1)
+*** 1.1 Analyze the task, the PDF protocol\nand the lecturer's CC code
+*** 1.2 Component diagram
+*** 1.3 Sequence diagrams\n(connect, command, telemetry, ping)
+*** 1.4 Hive state diagram
+*** 1.5 WBS
+*** 1.6 Protocol document:\ngRPC contract, deviations from PDF and CC
+*** 1.7 Report
+** 2. Skeleton (Lab 2)
+*** 2.1 Cargo workspace, tooling\n(just, nextest, cargo-deny)
+*** 2.2 hive-protocol: CC DTOs (serde),\n.proto + tonic/prost codegen
+*** 2.3 Layered config (TOML + env, figment)
+*** 2.4 Observability: tracing + OTel\ntraces, metrics, logs → Grafana LGTM
+*** 2.5 Certificates (rcgen CA), mTLS
+*** 2.6 cc-gateway: gRPC server, sessions,\nCC client, HTTP command endpoint
+*** 2.7 hivemind: connector (backon),\nstate owner, local API, shutdown
+*** 2.8 Health check: ping both ways,\n10 failures → Error → reconnect
+*** 2.9 Direct HTTP mode
+*** 2.10 Tests (wiremock), local compose
+*** 2.11 Report
+** 3. Commands (Lab 3)
+*** 3.1 Command parsing\n(real CC payloads + PDF variants)
+*** 3.2 Request-reply with correlation IDs
+*** 3.3 Movement engine: speed × dt,\ngreat circle, stay inside the area
+*** 3.4 Stop
+*** 3.5 EW zones: set / delete
+*** 3.6 EW avoidance: algorithm comparison,\nroute planner, route executor
+*** 3.7 Tests (proptest, insta)
+*** 3.8 Report
+** 4. Telemetry (Lab 4)
+*** 4.1 Telemetry on schedule
+*** 4.2 Telemetry on request\n(GetTelemetry, local trigger, command reply)
+*** 4.3 404 from CC → reconnect
+*** 4.4 APM metrics, Grafana dashboard
+*** 4.5 Report
+** 5. Deployment (Lab 5)
+*** 5.1 Dockerfile, CI → GHCR
+*** 5.2 Compose: our hives instead\nof the lecturer's ones
+*** 5.3 cc-gateway on AWS EC2 next to CC
+*** 5.4 Hives in Azure Container Apps\n(OpenTofu)
+*** 5.5 HTTPS for CC and hives
+*** 5.6 Verification with map client and BMS
+*** 5.7 Report
+@endwbs
