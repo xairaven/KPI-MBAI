@@ -26,6 +26,7 @@ hive-common = { path = "crates/hive-common" }
 hive-protocol = { path = "crates/hive-protocol" }
 
 anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
 figment = { version = "0.10.19", features = ["env", "toml"] }
 humantime-serde = "1.1.1"
 jiff = { version = "1.1.0", features = ["serde"] }
@@ -43,12 +44,17 @@ opentelemetry-otlp = { version = "0.33.1", default-features = false, features = 
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["logs", "metrics", "trace"] }
 prost = "0.14.6"
 prost-types = "0.14.6"
+# Certificates for mTLS; `x509-parser` to load an existing CA from PEM.
+rcgen = { version = "0.14.11", features = ["x509-parser"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
 tokio-util = "0.7.20"
-tonic = "0.14.9"
+# TLS through rustls with the ring crypto provider (no C toolchain needed).
+tonic = { version = "0.14.9", features = ["tls-ring"] }
+tonic-health = "0.14.9"
 tonic-prost = "0.14.9"
 tonic-prost-build = "0.14.9"
 tracing = "0.1.44"

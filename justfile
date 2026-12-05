@@ -53,3 +53,10 @@ observability-up:
 # Stop Grafana LGTM (data stays in the volume)
 observability-down:
     docker compose -f infra/observability/docker-compose.yml down
+
+# Development certificates: CA, gateway (localhost, cc-gateway), hives 1 and 2
+certs:
+    cargo run -q -p hive-certs -- ca
+    cargo run -q -p hive-certs -- server --san localhost --san cc-gateway --san 127.0.0.1
+    cargo run -q -p hive-certs -- client --hive-id 1
+    cargo run -q -p hive-certs -- client --hive-id 2
