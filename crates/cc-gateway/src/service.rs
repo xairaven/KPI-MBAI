@@ -5,8 +5,10 @@ use std::{
     time::Duration,
 };
 
+use hive_common::shutdown::CancellationToken;
 use hive_protocol::{
     cc::{ConnectRequest, ConnectResponse},
+    convert,
     hivelink::{
         Connect, GatewayMessage, HiveMessage, PingReply, PingRequest, Telemetry,
         TelemetryAck, gateway_message, hive_link_server::HiveLink, hive_message,
@@ -22,7 +24,7 @@ use crate::{
     cc::{CcClient, CcError},
     commands,
     config::CallbackConfig,
-    convert, identity,
+    identity,
     registry::{Link, Registry},
 };
 
@@ -38,10 +40,15 @@ pub struct HiveLinkService {
     callback: CallbackConfig,
     /// CC-11: how long a command from CC takes to reach the hive and back.
     command_duration: Histogram<f64>,
+    /// The server's shutdown; every session's token is a child of it.
+    shutdown: CancellationToken,
 }
 
 impl HiveLinkService {
-    pub fn new(cc: CcClient, registry: Arc<Registry>, callback: CallbackConfig) -> Self {
+    pub fn new(
+        cc: CcClient, registry: Arc<Registry>, callback: CallbackConfig,
+        shutdown: CancellationToken,
+    ) -> Self {
         let command_duration = global::meter("cc-gateway")
             .f64_histogram("gateway.command.duration")
             .with_unit("s")
@@ -52,6 +59,7 @@ impl HiveLinkService {
             registry,
             callback,
             command_duration,
+            shutdown,
         }
     }
 
@@ -134,7 +142,7 @@ impl HiveLink for HiveLinkService {
         };
         // The receiver is still here, so the buffer has room: this cannot fail.
         let _ = outbound.try_send(Ok(ack));
-        let link = Arc::new(Link::new(outbound));
+        let link = Arc::new(Link::new(outbound, self.shutdown.child_token()));
         let session_id =
             self.registry
                 .register(&connect.hive_id, port, Arc::clone(&link));
@@ -180,7 +188,8 @@ impl HiveLink for HiveLinkService {
         &self, request: Request<Telemetry>,
     ) -> Result<Response<TelemetryAck>, Status> {
         identity::verify(&request, &request.get_ref().hive_id)?;
-        let telemetry = convert::telemetry(request.into_inner())?;
+        let telemetry = convert::telemetry_from(request.into_inner())
+            .map_err(|error| Status::invalid_argument(error.to_string()))?;
 
         let answer = self.cc.telemetry(&telemetry).await.inspect_err(|error| {
             warn!(hive_id = %telemetry.hive_id, %error, "telemetry not delivered");

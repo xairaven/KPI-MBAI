@@ -1,14 +1,10 @@
-//! HiveMind emulator.
-
-mod config;
+//! HiveMind binary.
 
 use hive_common::{
     observability::{self, Service},
-    shutdown::{self, CancellationToken},
+    shutdown,
 };
-use tracing::info;
-
-use crate::config::{Config, LinkConfig};
+use hivemind::config::Config;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -21,18 +17,8 @@ async fn main() -> anyhow::Result<()> {
         instance: config.hive.id.clone(),
     });
 
-    run(config, shutdown::on_signal()).await;
-    Ok(())
-}
-
-#[tracing::instrument(name = "hive", skip_all, fields(hive_id = %config.hive.id))]
-async fn run(config: Config, shutdown: CancellationToken) {
-    let transport = match &config.link {
-        LinkConfig::Grpc { gateway } => format!("grpc via {}", gateway.url),
-        LinkConfig::Http { cc } => format!("http to {}", cc.url),
-    };
-    info!(%transport, api = %config.api.listen, "hive started");
-
-    shutdown.cancelled().await;
-    info!("hive stopped");
+    let hive_id = config.hive.id.clone();
+    let span = tracing::info_span!("hive", %hive_id);
+    tracing::Instrument::instrument(hivemind::run(config, shutdown::on_signal()), span)
+        .await
 }

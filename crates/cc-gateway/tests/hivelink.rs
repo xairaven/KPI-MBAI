@@ -41,6 +41,7 @@ struct Harness {
     ca: Authority,
     cc: MockServer,
     shutdown: CancellationToken,
+    server: Option<tokio::task::JoinHandle<anyhow::Result<()>>>,
 }
 
 impl Drop for Harness {
@@ -85,7 +86,8 @@ impl Harness {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let shutdown = CancellationToken::new();
-        tokio::spawn(cc_gateway::serve(config, tls, listener, shutdown.clone()));
+        let server =
+            tokio::spawn(cc_gateway::serve(config, tls, listener, shutdown.clone()));
 
         Self {
             address,
@@ -93,6 +95,7 @@ impl Harness {
             ca,
             cc,
             shutdown,
+            server: Some(server),
         }
     }
 
@@ -597,4 +600,22 @@ async fn hive_that_answers_pings_stays_connected() {
         .send_command(gateway.first_port, &json!({"commandType": "GetTelemetry"}))
         .await;
     assert_eq!(response.status(), 200);
+}
+
+#[tokio::test]
+async fn shutdown_ends_open_sessions_instead_of_waiting_for_them() {
+    let mut gateway = Harness::with_cc(46_160, 15_000).await;
+    let mut client = gateway.client("1").await;
+    let (mut stream, _keep_open) = open_session(&mut client, "1").await.unwrap();
+    stream.message().await.unwrap(); // ConnectAck
+
+    gateway.shutdown.cancel();
+
+    // The server finishes although the hive never closed its stream…
+    let server = gateway.server.take().unwrap();
+    let stopped = tokio::time::timeout(Duration::from_secs(5), server).await;
+    assert!(stopped.is_ok(), "gateway still waits for the session");
+    // …and the hive sees its session end, so it can reconnect elsewhere.
+    assert!(!matches!(stream.message().await, Ok(Some(_))));
+    wait_until_closed(gateway.first_port).await;
 }

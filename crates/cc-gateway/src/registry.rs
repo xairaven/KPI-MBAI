@@ -27,16 +27,18 @@ pub struct Link {
     /// Pings sent since the last reply.
     pub missed_pings: AtomicU32,
     /// Cancelled when the session ends: stops its HTTP listener and pinger.
+    /// A child of the server's shutdown token, so a shutting-down gateway
+    /// ends every session (a stream would otherwise keep the server alive).
     pub closed: CancellationToken,
 }
 
 impl Link {
-    pub fn new(outbound: Outbound) -> Self {
+    pub fn new(outbound: Outbound, closed: CancellationToken) -> Self {
         Self {
             outbound,
             pending: Pending::default(),
             missed_pings: AtomicU32::new(0),
-            closed: CancellationToken::new(),
+            closed,
         }
     }
 }
@@ -173,7 +175,7 @@ mod tests {
     use super::*;
 
     fn link() -> Arc<Link> {
-        Arc::new(Link::new(mpsc::channel(1).0))
+        Arc::new(Link::new(mpsc::channel(1).0, CancellationToken::new()))
     }
 
     #[test]

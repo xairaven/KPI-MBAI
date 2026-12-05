@@ -6,7 +6,6 @@
 mod cc;
 mod commands;
 pub mod config;
-mod convert;
 mod identity;
 mod registry;
 mod service;
@@ -45,7 +44,8 @@ pub async fn serve(
 ) -> anyhow::Result<()> {
     let cc = CcClient::new(config.cc.url.clone(), config.cc.request_timeout)?;
     let registry = Arc::new(Registry::new(config.callback.ports()));
-    let service = HiveLinkService::new(cc, registry, config.callback.clone());
+    let service =
+        HiveLinkService::new(cc, registry, config.callback.clone(), shutdown.clone());
 
     info!(address = %listener.local_addr()?, cc = %config.cc.url, "HiveLink server started");
     Server::builder()

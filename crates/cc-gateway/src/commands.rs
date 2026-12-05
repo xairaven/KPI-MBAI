@@ -29,7 +29,9 @@ use opentelemetry::{KeyValue, metrics::Histogram};
 use tokio::{net::TcpListener, time::Instant};
 use tracing::{Instrument as _, Span, debug, info, warn};
 
-use crate::{convert, registry::Link};
+use hive_protocol::convert;
+
+use crate::registry::Link;
 
 /// Path CC calls: its `HiveMindPath` setting (`api/v1`) + `/command`.
 pub const COMMAND_PATH: &str = "/api/v1/command";
@@ -39,6 +41,9 @@ struct Handler {
     link: Arc<Link>,
     reply_timeout: Duration,
     duration: Histogram<f64>,
+    /// The session's span: axum runs handlers in tasks of its own, which do
+    /// not inherit it, so each request enters it explicitly.
+    span: Span,
 }
 
 /// Serves the hive's callback port until its session closes.
@@ -51,21 +56,24 @@ pub async fn serve(
         link,
         reply_timeout,
         duration,
+        span: Span::current(),
     });
     let router = Router::new()
         .route(COMMAND_PATH, post(command))
         .with_state(handler);
-    let span = Span::current();
-    let server = axum::serve(listener, router)
-        .with_graceful_shutdown(closed.cancelled_owned())
-        .into_future()
-        .instrument(span);
+    let server =
+        axum::serve(listener, router).with_graceful_shutdown(closed.cancelled_owned());
     if let Err(error) = server.await {
         warn!(%error, "callback port failed");
     }
 }
 
 async fn command(State(handler): State<Arc<Handler>>, body: Bytes) -> Response {
+    let span = handler.span.clone();
+    handle(handler, body).instrument(span).await
+}
+
+async fn handle(handler: Arc<Handler>, body: Bytes) -> Response {
     let command: cc::Command = match serde_json::from_slice(&body) {
         Ok(command) => command,
         Err(error) => {
@@ -126,10 +134,10 @@ impl Handler {
 fn from_reply(reply: CommandReply) -> (StatusCode, Response) {
     match reply.result {
         Some(command_reply::Result::Telemetry(telemetry)) => {
-            match convert::telemetry(telemetry) {
+            match convert::telemetry_from(telemetry) {
                 Ok(telemetry) => (StatusCode::OK, Json(telemetry).into_response()),
-                Err(status) => {
-                    debug!(%status, "unreadable telemetry in reply");
+                Err(error) => {
+                    debug!(%error, "unreadable telemetry in reply");
                     answer(StatusCode::BAD_GATEWAY, "hive sent invalid telemetry")
                 },
             }

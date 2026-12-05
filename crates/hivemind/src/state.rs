@@ -1,0 +1,202 @@
+//! The hive's state: one owner, shared by its tasks.
+//!
+//! Independent of the transport: it works with the CC types (area, EW zones,
+//! telemetry), which both the gRPC and the HTTP link produce.
+
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
+
+use hive_protocol::cc::{HiveState, Interference, Location, OperationalArea, Telemetry};
+use serde::Serialize;
+use uuid::Uuid;
+
+/// Connection to Communication Control (see `docs/diagrams/png/hive-state.png`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum Connection {
+    /// First connection, or reconnecting after CC forgot the hive.
+    Connecting,
+    Connected,
+    /// The link failed (10 pings without an answer, or the stream broke);
+    /// stays until the hive is connected again (HM-9).
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum Motion {
+    Stop,
+    Move,
+}
+
+/// Everything the hive knows; `GET /api/v1/state` returns it as is.
+#[derive(Debug, Clone, Serialize)]
+pub struct Hive {
+    pub id: String,
+    pub connection: Connection,
+    pub motion: Motion,
+    /// `None` until the first connection when the config has no start point.
+    pub position: Option<Location>,
+    pub height: f64,
+    /// Meters per second.
+    pub speed: f64,
+    /// Initial state from CC (HM-2), `None` before the first connection.
+    pub area: Option<OperationalArea>,
+    /// EW zones by ID.
+    pub zones: BTreeMap<Uuid, Interference>,
+    /// Pings to CC that failed in a row (HM-9).
+    pub failed_pings: u32,
+    /// How many times the hive connected (1 = never reconnected).
+    pub connections: u32,
+}
+
+impl Hive {
+    pub const fn new(id: String, start: Option<Location>) -> Self {
+        Self {
+            id,
+            connection: Connection::Connecting,
+            motion: Motion::Stop,
+            position: start,
+            height: 0.0,
+            speed: 0.0,
+            area: None,
+            zones: BTreeMap::new(),
+            failed_pings: 0,
+            connections: 0,
+        }
+    }
+
+    /// Stores the initial state from CC (HM-2). On the first connection the
+    /// hive takes its start point (config, else the area center) and height;
+    /// after a reconnect it stays where it is.
+    pub fn connected(
+        &mut self, area: OperationalArea, zones: Vec<Interference>,
+        speed_override: Option<f64>,
+    ) {
+        if self.connections == 0 {
+            self.position.get_or_insert(area.initial_location);
+            self.height = area.initial_height;
+        }
+        self.speed = speed_override.unwrap_or(area.speed);
+        self.zones = zones.into_iter().map(|zone| (zone.id, zone)).collect();
+        self.area = Some(area);
+        self.connection = Connection::Connected;
+        self.failed_pings = 0;
+        self.connections += 1;
+    }
+
+    /// The state CC sees (HM-3): Error wins over the motion.
+    pub const fn reported_state(&self) -> HiveState {
+        match (self.connection, self.motion) {
+            (Connection::Error, _) => HiveState::Error,
+            (_, Motion::Stop) => HiveState::Stop,
+            (_, Motion::Move) => HiveState::Move,
+        }
+    }
+
+    /// Current telemetry; `None` while the hive has no position yet.
+    pub fn telemetry(&self) -> Option<Telemetry> {
+        Some(Telemetry {
+            hive_id: self.id.clone(),
+            location: self.position?,
+            speed: match self.motion {
+                Motion::Move => self.speed,
+                Motion::Stop => 0.0,
+            },
+            height: self.height,
+            state: self.reported_state(),
+        })
+    }
+}
+
+/// The state shared by the hive's tasks. A `std` mutex: nobody holds it
+/// across an `.await`.
+#[derive(Debug, Clone)]
+pub struct SharedHive(Arc<Mutex<Hive>>);
+
+impl SharedHive {
+    pub fn new(hive: Hive) -> Self {
+        Self(Arc::new(Mutex::new(hive)))
+    }
+
+    /// Runs `change` with the state locked.
+    pub fn update<T>(&self, change: impl FnOnce(&mut Hive) -> T) -> T {
+        change(&mut self.lock())
+    }
+
+    /// A copy of the current state.
+    pub fn snapshot(&self) -> Hive {
+        self.lock().clone()
+    }
+
+    /// Every change is a few field writes that cannot panic halfway, so a
+    /// poisoned lock still holds a consistent state.
+    fn lock(&self) -> MutexGuard<'_, Hive> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn area() -> OperationalArea {
+        OperationalArea {
+            radius_km: 5.0,
+            initial_location: Location {
+                latitude: 48.69,
+                longitude: 38.06,
+            },
+            initial_height: 1.0,
+            speed: 5.0,
+            telemetry_interval_ms: 30_000,
+            ping_interval_ms: 15_000,
+        }
+    }
+
+    #[test]
+    fn without_a_start_point_the_hive_starts_at_the_area_center() {
+        let mut hive = Hive::new("1".into(), None);
+        assert_eq!(hive.telemetry(), None);
+
+        hive.connected(area(), Vec::new(), None);
+
+        let telemetry = hive.telemetry().unwrap();
+        assert_eq!(telemetry.location, area().initial_location);
+        assert_eq!(telemetry.state, HiveState::Stop);
+    }
+
+    #[test]
+    fn reconnect_keeps_the_position() {
+        let start = Location {
+            latitude: 48.72,
+            longitude: 38.09,
+        };
+        let mut hive = Hive::new("1".into(), Some(start));
+        hive.connected(area(), Vec::new(), None);
+        let moved = Location {
+            latitude: 48.7,
+            longitude: 38.1,
+        };
+        hive.position = Some(moved);
+        hive.connection = Connection::Error;
+
+        hive.connected(area(), Vec::new(), Some(20.0));
+
+        assert_eq!(hive.position, Some(moved));
+        assert!((hive.speed - 20.0).abs() < f64::EPSILON);
+        assert_eq!(hive.connections, 2);
+    }
+
+    #[test]
+    fn error_is_reported_even_while_moving() {
+        let mut hive = Hive::new("1".into(), None);
+        hive.connected(area(), Vec::new(), None);
+        hive.motion = Motion::Move;
+        assert_eq!(hive.reported_state(), HiveState::Move);
+
+        hive.connection = Connection::Error;
+
+        assert_eq!(hive.reported_state(), HiveState::Error);
+    }
+}

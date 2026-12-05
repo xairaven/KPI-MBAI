@@ -17,6 +17,10 @@ services:
       Redis__ConnectionString: "redis:6379"
     ports:
       - "8080:8080"
+    # CC calls hives back. A cc-gateway running on the host (`just gateway`)
+    # is reachable from this container as host.docker.internal.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       - redis
 
