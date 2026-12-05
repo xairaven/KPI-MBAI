@@ -22,6 +22,7 @@ panic = "abort"
 strip = "symbols"
 
 [workspace.dependencies]
+hive-certs = { path = "crates/hive-certs" }
 hive-common = { path = "crates/hive-common" }
 hive-protocol = { path = "crates/hive-protocol" }
 
@@ -44,6 +45,8 @@ opentelemetry-otlp = { version = "0.33.1", default-features = false, features = 
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["logs", "metrics", "trace"] }
 prost = "0.14.6"
 prost-types = "0.14.6"
+# HTTP client to Communication Control.
+reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
 # Certificates for mTLS; `x509-parser` to load an existing CA from PEM.
 rcgen = { version = "0.14.11", features = ["x509-parser"] }
 serde = { version = "1.0.229", features = ["derive"] }
@@ -51,6 +54,7 @@ serde_json = "1.0.154"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
+tokio-stream = "0.1.19"
 tokio-util = "0.7.20"
 # TLS through rustls with the ring crypto provider (no C toolchain needed).
 tonic = { version = "0.14.9", features = ["tls-ring"] }
@@ -62,6 +66,9 @@ tracing-opentelemetry = { version = "0.34.0", default-features = false }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 url = { version = "2.5.9", features = ["serde"] }
 uuid = { version = "1.29.3", features = ["serde"] }
+wiremock = "0.6.5"
+# The version rcgen already uses: reads the CN of client certificates.
+x509-parser = "0.18.1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
