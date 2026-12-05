@@ -20,6 +20,7 @@ axum = { workspace = true }
 backon = { workspace = true }
 figment = { workspace = true }
 humantime-serde = { workspace = true }
+serde_json = { workspace = true }
 jiff = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
@@ -35,7 +36,6 @@ cc-gateway = { workspace = true }
 figment = { workspace = true, features = ["test"] }
 hive-certs = { workspace = true }
 reqwest = { workspace = true }
-serde_json = { workspace = true }
 tempfile = { workspace = true }
 wiremock = { workspace = true }
 

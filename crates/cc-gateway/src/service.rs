@@ -8,6 +8,7 @@ use std::{
 use hive_common::shutdown::CancellationToken;
 use hive_protocol::{
     cc::{ConnectRequest, ConnectResponse},
+    client::{CcClient, CcError},
     convert,
     hivelink::{
         Connect, GatewayMessage, HiveMessage, PingReply, PingRequest, Telemetry,
@@ -21,7 +22,6 @@ use tonic::{Request, Response, Status, Streaming};
 use tracing::{Instrument as _, debug, info, info_span, warn};
 
 use crate::{
-    cc::{CcClient, CcError},
     commands,
     config::CallbackConfig,
     identity,
@@ -98,7 +98,7 @@ impl HiveLinkService {
             },
             Err(error) => {
                 self.registry.release_port(port);
-                Err(error.into())
+                Err(to_status(&error))
             },
         }
     }
@@ -191,8 +191,9 @@ impl HiveLink for HiveLinkService {
         let telemetry = convert::telemetry_from(request.into_inner())
             .map_err(|error| Status::invalid_argument(error.to_string()))?;
 
-        let answer = self.cc.telemetry(&telemetry).await.inspect_err(|error| {
+        let answer = self.cc.telemetry(&telemetry).await.map_err(|error| {
             warn!(hive_id = %telemetry.hive_id, %error, "telemetry not delivered");
+            to_status(&error)
         })?;
         debug!(hive_id = %telemetry.hive_id, "telemetry forwarded");
         Ok(Response::new(TelemetryAck {
@@ -206,7 +207,7 @@ impl HiveLink for HiveLinkService {
         identity::verify(&request, &request.get_ref().hive_id)?;
         self.cc.probe().await.map_err(|error: CcError| {
             debug!(%error, "Communication Control does not answer");
-            Status::from(error)
+            to_status(&error)
         })?;
         Ok(Response::new(PingReply {
             status: "OK".to_owned(),
@@ -276,5 +277,15 @@ async fn ping_hive(link: Arc<Link>, hive_id: String, interval: Duration) {
         if link.outbound.send(Ok(ping)).await.is_err() {
             return;
         }
+    }
+}
+
+/// What went wrong at CC, in the gRPC terms the hive reacts to.
+fn to_status(error: &CcError) -> Status {
+    let message = error.to_string();
+    match error {
+        CcError::Unavailable(_) | CcError::BadResponse(_) => Status::unavailable(message),
+        CcError::NotFound => Status::not_found(message),
+        CcError::Rejected(_) => Status::failed_precondition(message),
     }
 }

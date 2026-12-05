@@ -682,12 +682,14 @@ dependencies = [
  "jiff",
  "prost",
  "prost-types",
+ "reqwest",
  "serde",
  "serde_json",
  "thiserror",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
+ "url",
  "uuid",
 ]
 

@@ -1,11 +1,11 @@
-//! HTTP client of Communication Control.
+//! HTTP client of Communication Control, used by the gateway and by a hive
+//! in the direct HTTP mode.
 
 use std::time::Duration;
 
-use hive_protocol::cc::{ConnectRequest, ConnectResponse, Telemetry, TelemetryResponse};
+use crate::cc::{ConnectRequest, ConnectResponse, Telemetry, TelemetryResponse};
 use reqwest::{Client, Response, StatusCode};
 use serde::{Serialize, de::DeserializeOwned};
-use tonic::Status;
 use url::Url;
 
 /// What went wrong, in the terms the hive reacts to.
@@ -23,19 +23,6 @@ pub enum CcError {
     /// CC answered 2xx with a body we cannot read.
     #[error("unexpected answer from Communication Control: {0}")]
     BadResponse(String),
-}
-
-impl From<CcError> for Status {
-    fn from(error: CcError) -> Self {
-        let message = error.to_string();
-        match error {
-            CcError::Unavailable(_) | CcError::BadResponse(_) => {
-                Self::unavailable(message)
-            },
-            CcError::NotFound => Self::not_found(message),
-            CcError::Rejected(_) => Self::failed_precondition(message),
-        }
-    }
 }
 
 #[derive(Debug, Clone)]

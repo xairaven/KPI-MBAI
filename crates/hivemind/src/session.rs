@@ -7,14 +7,15 @@ use backon::{ExponentialBuilder, Retryable as _};
 use hive_common::shutdown::CancellationToken;
 use hive_protocol::{
     convert,
-    hivelink::{CommandReply, GatewayMessage, Telemetry, command_reply, gateway_message},
+    hivelink::{self, CommandReply, GatewayMessage, command_reply, gateway_message},
 };
-use tonic::{Code, Streaming};
+use tonic::Streaming;
 use tracing::{debug, error, info, warn};
 
 use crate::{
+    commands,
     config::Config,
-    link::{Caller, Gateway, LinkError, Responder, Session},
+    link::{Caller, Connected, Link, LinkError, grpc::Responder},
     state::{Connection, SharedHive},
 };
 
@@ -41,12 +42,12 @@ impl fmt::Display for End {
 
 /// Keeps the hive connected until `shutdown`.
 pub async fn run(
-    config: &Config, gateway: Gateway, hive: SharedHive, shutdown: CancellationToken,
+    config: &Config, link: Link, hive: SharedHive, shutdown: CancellationToken,
 ) {
     loop {
         let session = tokio::select! {
             () = shutdown.cancelled() => return,
-            session = connect(config, &gateway, &hive) => session,
+            session = connect(config, &link, &hive) => session,
         };
         let end = tokio::select! {
             () = shutdown.cancelled() => return,
@@ -59,7 +60,7 @@ pub async fn run(
 
 /// HM-1: try again and again, waiting longer each time (exponential backoff
 /// with jitter, between `retry.min_delay` and `retry.max_delay`).
-async fn connect(config: &Config, gateway: &Gateway, hive: &SharedHive) -> Session {
+async fn connect(config: &Config, link: &Link, hive: &SharedHive) -> Connected {
     let hive_id = hive.update(|hive| hive.id.clone());
     let backoff = ExponentialBuilder::default()
         .with_min_delay(config.retry.min_delay)
@@ -71,12 +72,12 @@ async fn connect(config: &Config, gateway: &Gateway, hive: &SharedHive) -> Sessi
     loop {
         let result = (|| {
             attempt += 1;
-            gateway.connect(&hive_id)
+            link.connect(&hive_id)
         })
         .retry(backoff)
         .notify(|error: &LinkError, delay: Duration| {
-            if is_misconfiguration(error) {
-                error!(%error, ?delay, "connection refused, check the certificate and hive ID");
+            if error.is_misconfiguration() {
+                error!(%error, ?delay, "connection refused, check the configuration");
             } else {
                 warn!(%error, ?delay, "cannot connect, retrying");
             }
@@ -93,23 +94,14 @@ async fn connect(config: &Config, gateway: &Gateway, hive: &SharedHive) -> Sessi
     }
 }
 
-fn is_misconfiguration(error: &LinkError) -> bool {
-    matches!(
-        error,
-        LinkError::Refused(status)
-            if matches!(status.code(), Code::PermissionDenied | Code::Unauthenticated)
-    )
-}
-
 /// Serves one session until it ends.
-async fn serve(session: Session, config: &Config, hive: &SharedHive) -> End {
-    let Session {
-        inbound,
-        responder,
-        caller,
+async fn serve(connected: Connected, config: &Config, hive: &SharedHive) -> End {
+    let Connected {
         area,
         zones,
-    } = session;
+        caller,
+        stream,
+    } = connected;
     let ping_interval = config
         .overrides
         .ping_interval
@@ -117,9 +109,13 @@ async fn serve(session: Session, config: &Config, hive: &SharedHive) -> End {
     hive.update(|hive| hive.connected(area, zones, config.overrides.speed));
     info!(?ping_interval, "initial state stored");
 
-    tokio::select! {
-        end = read_gateway(inbound, &responder, hive) => end,
-        end = ping_cc(caller, ping_interval, hive) => end,
+    match stream {
+        Some((inbound, responder)) => tokio::select! {
+            end = read_gateway(inbound, &responder, hive) => end,
+            end = ping_cc(caller, ping_interval, hive) => end,
+        },
+        // HTTP mode: commands arrive at the API; only the pings run here.
+        None => ping_cc(caller, ping_interval, hive).await,
     }
 }
 
@@ -146,22 +142,16 @@ async fn read_gateway(
     }
 }
 
-/// Answers a command with the hive's telemetry (HM-7). What each command
-/// does to the hive (movement, stop, EW zones) is Lab 3.
-fn handle_command(
-    command: hive_protocol::hivelink::Command, hive: &SharedHive,
-) -> CommandReply {
+/// A command from the stream, answered over the stream (request-reply).
+fn handle_command(command: hivelink::Command, hive: &SharedHive) -> CommandReply {
     let correlation_id = command.correlation_id.clone();
     let result = match convert::command_from(command) {
-        Ok(command) => {
-            info!(
-                command = convert::command_name(&command.kind),
-                "command received"
-            );
-            telemetry(hive).map_or_else(
-                || command_reply::Result::Error("no position yet".to_owned()),
-                command_reply::Result::Telemetry,
-            )
+        Ok(command) => match commands::handle(&command, hive) {
+            Ok(telemetry) => command_reply::Result::Telemetry(convert::telemetry(
+                &telemetry,
+                jiff::Timestamp::now(),
+            )),
+            Err(error) => command_reply::Result::Error(error.to_string()),
         },
         Err(error) => {
             warn!(%error, "invalid command");
@@ -172,11 +162,6 @@ fn handle_command(
         correlation_id,
         result: Some(result),
     }
-}
-
-fn telemetry(hive: &SharedHive) -> Option<Telemetry> {
-    let telemetry = hive.update(|hive| hive.telemetry())?;
-    Some(convert::telemetry(&telemetry, jiff::Timestamp::now()))
 }
 
 /// HM-9: ping CC every `interval`; [`MAX_FAILED_PINGS`] failures in a row end
@@ -192,8 +177,8 @@ async fn ping_cc(mut caller: Caller, interval: Duration, hive: &SharedHive) -> E
                 hive.update(|hive| hive.failed_pings = 0);
                 continue;
             },
-            Ok(Err(status)) => {
-                debug!(%status, "ping failed");
+            Ok(Err(error)) => {
+                debug!(%error, "ping failed");
                 hive.update(|hive| {
                     hive.failed_pings += 1;
                     hive.failed_pings

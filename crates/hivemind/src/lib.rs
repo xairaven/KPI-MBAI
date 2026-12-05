@@ -4,19 +4,20 @@
 //! A library plus a thin `main`, so tests can run the real hive in-process.
 
 mod api;
+mod commands;
 pub mod config;
 mod link;
 mod session;
 pub mod state;
 
-use anyhow::{Context as _, bail};
+use anyhow::Context as _;
 use hive_common::shutdown::CancellationToken;
 use tokio::net::TcpListener;
-use tracing::info;
+use tracing::{Instrument as _, Span, info};
 
 use crate::{
     config::{Config, LinkConfig},
-    link::Gateway,
+    link::{Link, grpc::Gateway, http::Direct},
     state::{Hive, SharedHive},
 };
 
@@ -33,17 +34,24 @@ pub async fn run(config: Config, shutdown: CancellationToken) -> anyhow::Result<
 pub async fn run_with(
     config: Config, hive: SharedHive, shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
-    let gateway = match &config.link {
-        LinkConfig::Grpc { gateway } => Gateway::new(gateway)?,
-        LinkConfig::Http { .. } => bail!("the direct HTTP mode is not implemented yet"),
-    };
+    // The API first: in the HTTP mode CC is told its actual port.
     let listener = TcpListener::bind(config.api.listen)
         .await
         .with_context(|| format!("cannot listen on {}", config.api.listen))?;
-    info!(api = %listener.local_addr()?, "hive started");
+    let port = listener.local_addr()?.port();
+    let link = match &config.link {
+        LinkConfig::Grpc { gateway } => Link::Grpc(Box::new(Gateway::new(gateway)?)),
+        LinkConfig::Http { cc } => Link::Http(Direct::new(cc, port)?),
+    };
+    let accept_commands = matches!(link, Link::Http(_));
+    info!(api = %listener.local_addr()?, transport = if accept_commands { "http" } else { "grpc" }, "hive started");
 
-    let api = tokio::spawn(api::serve(listener, hive.clone(), shutdown.clone()));
-    session::run(&config, gateway, hive, shutdown).await;
+    // A spawned task does not inherit the span; pass it on explicitly.
+    let api = tokio::spawn(
+        api::serve(listener, hive.clone(), accept_commands, shutdown.clone())
+            .instrument(Span::current()),
+    );
+    session::run(&config, link, hive, shutdown).await;
     api.await??;
     info!("hive stopped");
     Ok(())

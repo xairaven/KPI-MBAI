@@ -1,4 +1,4 @@
-//! The gRPC link to cc-gateway (HiveLink over mutual TLS).
+//! Through cc-gateway: HiveLink gRPC over mutual TLS.
 
 use std::{fs, time::Duration};
 
@@ -26,7 +26,7 @@ const OUTBOUND_BUFFER: usize = 32;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
-pub enum LinkError {
+pub enum GrpcError {
     #[error("cannot reach the gateway: {0}")]
     Transport(#[from] tonic::transport::Error),
     #[error("gateway refused: {0}")]
@@ -53,7 +53,7 @@ impl Gateway {
     }
 
     /// Opens a session: `Connect` → `ConnectAck` (HM-1, HM-2).
-    pub async fn connect(&self, hive_id: &str) -> Result<Session, LinkError> {
+    pub async fn connect(&self, hive_id: &str) -> Result<Session, GrpcError> {
         let channel = self.endpoint.connect().await?;
         let mut client = HiveLinkClient::new(channel);
 
@@ -75,7 +75,7 @@ impl Gateway {
             kind: Some(gateway_message::Kind::ConnectAck(ack)),
         }) = inbound.message().await?
         else {
-            return Err(LinkError::NoAck);
+            return Err(GrpcError::NoAck);
         };
         let (area, zones) = convert::connect_ack_from(&ack)?;
         Ok(Session {

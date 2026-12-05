@@ -3,7 +3,6 @@
 //!
 //! A library plus a thin `main`, so tests can run the real server in-process.
 
-mod cc;
 mod commands;
 pub mod config;
 mod identity;
@@ -14,7 +13,7 @@ use std::{fs, sync::Arc};
 
 use anyhow::Context as _;
 use hive_common::shutdown::CancellationToken;
-use hive_protocol::hivelink::hive_link_server::HiveLinkServer;
+use hive_protocol::{client::CcClient, hivelink::hive_link_server::HiveLinkServer};
 use tokio::net::TcpListener;
 use tonic::transport::{
     Certificate, Identity, Server, ServerTlsConfig, server::TcpIncoming,
@@ -22,7 +21,6 @@ use tonic::transport::{
 use tracing::info;
 
 use crate::{
-    cc::CcClient,
     config::{Config, TlsConfig},
     registry::Registry,
     service::HiveLinkService,
