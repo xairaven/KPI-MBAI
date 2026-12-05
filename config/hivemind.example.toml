@@ -1,0 +1,46 @@
+# HiveMind configuration.
+#
+# Path: $HIVEMIND_CONFIG (default: config/hivemind.toml). Every value can be
+# overridden by an environment variable: prefix HIVEMIND_, "__" between
+# levels, e.g. HIVEMIND_HIVE__ID=2, HIVEMIND_LINK__GATEWAY__URL=https://...
+
+[hive]
+# Unique ID; with mTLS it must equal the CN of the client certificate.
+id = "1"
+# Start position. If absent, the area center sent by Communication Control.
+initial_location = { latitude = 48.7195, longitude = 38.0927 }
+
+# How to reach Communication Control.
+[link]
+# "grpc": through cc-gateway (HiveLink + mTLS).
+# "http": directly, like the lecturer's hive (see the commented block below).
+transport = "grpc"
+
+[link.gateway]
+url = "https://localhost:50051"
+tls = { ca = "certs/ca.pem", cert = "certs/hive-1.pem", key = "certs/hive-1.key" }
+
+# [link]
+# transport = "http"
+# [link.cc]
+# url = "http://localhost:8080"
+# # CC calls the hive back at callback_scheme://callback_host:<api.listen port>.
+# callback_scheme = "http"
+# callback_host = "hive-1"
+# request_timeout = "5s"
+
+# The hive's own HTTP API: /api/v1/ping, /state, /telemetry (+ /command in http mode).
+[api]
+listen = "0.0.0.0:5149"
+
+# Connecting to CC (HM-1): exponential backoff with jitter.
+[retry]
+min_delay = "1s"
+max_delay = "30s"
+
+# Replace values sent by CC (all optional).
+[overrides]
+# CC sends 30 s; shorter is handier for demos.
+telemetry_interval = "5s"
+# ping_interval = "5s"
+# speed = 20.0  # m/s

@@ -1,0 +1,30 @@
+[package]
+name = "hivemind"
+description = "HiveMind emulator: a drone swarm talking to Communication Control"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+categories.workspace = true
+
+[dependencies]
+hive-protocol = { workspace = true }
+
+anyhow = { workspace = true }
+figment = { workspace = true }
+humantime-serde = { workspace = true }
+serde = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+figment = { workspace = true, features = ["test"] }
+
+[lints]
+workspace = true
