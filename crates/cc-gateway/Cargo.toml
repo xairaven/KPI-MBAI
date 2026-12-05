@@ -1,0 +1,40 @@
+[package]
+name = "cc-gateway"
+description = "Protocol gateway: HiveLink gRPC for hives, HTTP for Communication Control"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+categories.workspace = true
+
+[dependencies]
+hive-common = { workspace = true }
+hive-protocol = { workspace = true }
+
+anyhow = { workspace = true }
+figment = { workspace = true }
+humantime-serde = { workspace = true }
+jiff = { workspace = true }
+prost-types = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-stream = { workspace = true }
+tonic = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+x509-parser = { workspace = true }
+
+[dev-dependencies]
+figment = { workspace = true, features = ["test"] }
+hive-certs = { workspace = true }
+serde_json = { workspace = true }
+wiremock = { workspace = true }
+
+[lints]
+workspace = true

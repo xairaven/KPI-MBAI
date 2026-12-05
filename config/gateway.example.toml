@@ -1,0 +1,29 @@
+# cc-gateway configuration.
+#
+# Path: $GATEWAY_CONFIG (default: config/gateway.toml). Every value can be
+# overridden by an environment variable: prefix GATEWAY_, "__" between levels,
+# e.g. GATEWAY_CC__URL=http://cc:8080.
+
+# HiveLink gRPC server for hives.
+[grpc]
+listen = "0.0.0.0:50051"
+
+# Mutual TLS (files made by `just certs`).
+[tls]
+cert = "certs/gateway.pem"
+key = "certs/gateway.key"
+# Only hives with a client certificate signed by this CA get in.
+client_ca = "certs/ca.pem"
+
+# The lecturer's Communication Control.
+[cc]
+url = "http://localhost:8080"
+request_timeout = "5s"
+
+# How CC calls hives back through the gateway: one port per hive.
+[callback]
+scheme = "http"
+# The gateway's address as CC sees it (in Docker Compose: the service name).
+host = "localhost"
+first_port = 6000
+last_port = 6099
