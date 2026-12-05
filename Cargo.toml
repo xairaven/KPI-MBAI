@@ -22,6 +22,18 @@ panic = "abort"
 strip = "symbols"
 
 [workspace.dependencies]
+hive-protocol = { path = "crates/hive-protocol" }
+
+chrono = { version = "0.4.45", features = ["serde"] }
+prost = "0.14.6"
+prost-types = "0.14.6"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+tonic = "0.14.9"
+tonic-prost = "0.14.9"
+tonic-prost-build = "0.14.9"
+uuid = { version = "1.29.3", features = ["serde"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
