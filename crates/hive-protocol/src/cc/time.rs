@@ -5,30 +5,30 @@
 //! offset at all. The last one is taken as UTC.
 
 pub mod lenient {
-    use chrono::{DateTime, NaiveDateTime, Utc};
+    use jiff::{Timestamp, civil, tz::TimeZone};
     use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
 
     pub fn serialize<S: Serializer>(
-        value: &DateTime<Utc>, serializer: S,
+        value: &Timestamp, serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&value.to_rfc3339())
+        serializer.collect_str(value)
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
-    ) -> Result<DateTime<Utc>, D::Error> {
+    ) -> Result<Timestamp, D::Error> {
         let text = String::deserialize(deserializer)?;
         parse(&text)
             .ok_or_else(|| D::Error::custom(format!("invalid timestamp {text:?}")))
     }
 
-    pub fn parse(text: &str) -> Option<DateTime<Utc>> {
-        if let Ok(value) = DateTime::parse_from_rfc3339(text) {
-            return Some(value.with_timezone(&Utc));
+    /// RFC 3339 with `Z` or an offset; without an offset the time is UTC.
+    pub fn parse(text: &str) -> Option<Timestamp> {
+        if let Ok(value) = text.parse::<Timestamp>() {
+            return Some(value);
         }
-        NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f")
-            .ok()
-            .map(|value| value.and_utc())
+        let civil: civil::DateTime = text.parse().ok()?;
+        TimeZone::UTC.to_timestamp(civil).ok()
     }
 
     #[cfg(test)]
@@ -42,7 +42,7 @@ pub mod lenient {
             let naive = parse("2026-12-05T10:15:30.1234567").unwrap();
 
             assert_eq!(utc, offset);
-            assert_eq!(utc.timestamp(), naive.timestamp());
+            assert_eq!(utc.as_second(), naive.as_second());
         }
 
         #[test]

@@ -7,7 +7,7 @@
 mod command;
 mod time;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -104,7 +104,7 @@ pub struct Interference {
     pub radius_km: f64,
     pub location: Location,
     #[serde(with = "time::lenient")]
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
 }
 
 /// `POST /api/v1/hive/telemetry` request. Also the body of the hive's answer
@@ -126,7 +126,7 @@ pub struct Telemetry {
 #[serde(rename_all = "PascalCase")]
 pub struct TelemetryResponse {
     #[serde(with = "time::lenient")]
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
 }
 
 /// Answer of the hive's `GET /api/v1/ping` (HM-8): the PDF fields in the
@@ -135,7 +135,7 @@ pub struct TelemetryResponse {
 #[serde(rename_all = "PascalCase")]
 pub struct PingResponse {
     pub status: String,
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     #[serde(rename = "HiveID")]
     pub hive_id: String,
 }
@@ -228,8 +228,8 @@ mod tests {
         let response: TelemetryResponse = serde_json::from_str(body).unwrap();
 
         assert_eq!(
-            response.timestamp.to_rfc3339(),
-            "2026-12-05T10:15:30.123456700+00:00"
+            response.timestamp.to_string(),
+            "2026-12-05T10:15:30.1234567Z"
         );
     }
 }

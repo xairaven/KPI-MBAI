@@ -24,15 +24,22 @@ strip = "symbols"
 [workspace.dependencies]
 hive-protocol = { path = "crates/hive-protocol" }
 
-chrono = { version = "0.4.45", features = ["serde"] }
+anyhow = "1.0.105"
+figment = { version = "0.10.19", features = ["env", "toml"] }
+humantime-serde = "1.1.1"
+jiff = { version = "1.1.0", features = ["serde"] }
 prost = "0.14.6"
 prost-types = "0.14.6"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
 tonic = "0.14.9"
 tonic-prost = "0.14.9"
 tonic-prost-build = "0.14.9"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+url = { version = "2.5.9", features = ["serde"] }
 uuid = { version = "1.29.3", features = ["serde"] }
 
 [workspace.lints.rust]

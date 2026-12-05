@@ -9,7 +9,7 @@
 //! JSON is first parsed into a raw form holding the fields of both formats,
 //! then validated into one [`Command`].
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Deserializer, de::Error as _};
 use uuid::Uuid;
 
@@ -19,7 +19,7 @@ use super::{Interference, Location, time};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Command {
     /// When CC issued the command; `None` if it was not sent.
-    pub issued_at: Option<DateTime<Utc>>,
+    pub issued_at: Option<Timestamp>,
     pub kind: CommandKind,
 }
 
@@ -198,8 +198,8 @@ mod tests {
             }
         );
         assert_eq!(
-            command.issued_at.unwrap().to_rfc3339(),
-            "2026-12-05T10:00:00.500+00:00"
+            command.issued_at.unwrap().to_string(),
+            "2026-12-05T10:00:00.5Z"
         );
     }
 
