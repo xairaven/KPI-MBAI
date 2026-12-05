@@ -27,3 +27,7 @@ scheme = "http"
 host = "localhost"
 first_port = 6000
 last_port = 6099
+# Local address the callback ports are opened on.
+bind = "0.0.0.0"
+# How long a command from CC waits for the hive's answer (then 504).
+reply_timeout = "5s"

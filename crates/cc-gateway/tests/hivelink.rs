@@ -1,5 +1,8 @@
 //! The real gateway server in-process, with mutual TLS; Communication Control
-//! is replaced by a wiremock HTTP server.
+//! is replaced by a wiremock HTTP server, hives by test clients.
+//!
+//! nextest runs every test in its own process at the same time, and the
+//! gateway really opens its callback ports, so each test gets its own range.
 
 #![allow(
     clippy::unwrap_used,
@@ -13,8 +16,9 @@ use cc_gateway::config::{CallbackConfig, CcConfig, Config, GrpcConfig, TlsConfig
 use hive_certs::{Authority, Pem};
 use hive_common::shutdown::CancellationToken;
 use hive_protocol::hivelink::{
-    Connect, GatewayMessage, HiveMessage, HiveState, Location, PingRequest, Telemetry,
-    gateway_message, hive_link_client::HiveLinkClient, hive_message,
+    CommandReply, Connect, GatewayMessage, HiveMessage, HiveState, Location, PingReply,
+    PingRequest, Telemetry, command, command_reply, gateway_message,
+    hive_link_client::HiveLinkClient, hive_message,
 };
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, sync::mpsc};
@@ -28,11 +32,12 @@ use wiremock::{
     matchers::{method, path},
 };
 
-const FIRST_PORT: u16 = 46_000;
+const REPLY_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// A running gateway plus everything needed to talk to it.
 struct Harness {
     address: SocketAddr,
+    first_port: u16,
     ca: Authority,
     cc: MockServer,
     shutdown: CancellationToken,
@@ -45,7 +50,7 @@ impl Drop for Harness {
 }
 
 impl Harness {
-    async fn start() -> Self {
+    async fn start(first_port: u16) -> Self {
         let (ca, _) = Authority::generate("Test CA").unwrap();
         let server = ca.server("gateway", &["localhost".into()]).unwrap();
         let tls = ServerTlsConfig::new()
@@ -70,8 +75,10 @@ impl Harness {
             callback: CallbackConfig {
                 scheme: "http".into(),
                 host: "cc-gateway".into(),
-                first_port: FIRST_PORT,
-                last_port: FIRST_PORT + 9,
+                first_port,
+                last_port: first_port + 9,
+                bind: "127.0.0.1".parse().unwrap(),
+                reply_timeout: REPLY_TIMEOUT,
             },
         };
 
@@ -82,10 +89,25 @@ impl Harness {
 
         Self {
             address,
+            first_port,
             ca,
             cc,
             shutdown,
         }
+    }
+
+    /// Starts with CC accepting connections (ping interval in ms).
+    async fn with_cc(first_port: u16, ping_interval_ms: u32) -> Self {
+        let gateway = Self::start(first_port).await;
+        gateway
+            .cc_answers(
+                "POST",
+                "/api/v1/hive/connect",
+                ResponseTemplate::new(200)
+                    .set_body_json(connect_response(ping_interval_ms)),
+            )
+            .await;
+        gateway
     }
 
     /// A HiveLink client with the client certificate of `hive_id`.
@@ -125,16 +147,26 @@ impl Harness {
             .map(|request| request.body_json().unwrap())
             .collect()
     }
+
+    /// What CC does: `POST /api/v1/command` on a hive's callback port.
+    async fn send_command(&self, port: u16, body: &Value) -> reqwest::Response {
+        reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/api/v1/command"))
+            .json(body)
+            .send()
+            .await
+            .unwrap()
+    }
 }
 
-fn connect_response() -> Value {
+fn connect_response(ping_interval_ms: u32) -> Value {
     json!({
         "ConnectResult": true,
         "OperationalArea": {
             "RadiusKM": 5,
             "InitialLocation": {"Latitude": 48.69719, "Longitude": 38.066_246},
             "InitialHeight": 1, "Speed": 5,
-            "TelemetryIntervalMs": 30000, "PingIntervalMs": 15000
+            "TelemetryIntervalMs": 30000, "PingIntervalMs": ping_interval_ms
         },
         "Interferences": [{
             "Id": "5f0c2a52-9d3e-4c0e-9a51-0c1f3b8f6a11",
@@ -178,16 +210,64 @@ fn telemetry(hive_id: &str) -> Telemetry {
     }
 }
 
+/// How a test hive reacts to the gateway.
+#[derive(Clone, Copy)]
+struct Behaviour {
+    reply_to_commands: bool,
+    reply_to_pings: bool,
+}
+
+const OBEDIENT: Behaviour = Behaviour {
+    reply_to_commands: true,
+    reply_to_pings: true,
+};
+
+/// Connects hive `hive_id` and plays it in the background: answers commands
+/// with its telemetry and pings with a pong, as `behaviour` says. Returns the
+/// commands it received.
+async fn run_hive(
+    gateway: &Harness, hive_id: &'static str, behaviour: Behaviour,
+) -> mpsc::UnboundedReceiver<command::Kind> {
+    let mut client = gateway.client(hive_id).await;
+    let (mut stream, sender) = open_session(&mut client, hive_id).await.unwrap();
+    let (commands, received) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok(Some(message)) = stream.message().await {
+            let reply = match message.kind {
+                Some(gateway_message::Kind::Command(command)) => {
+                    commands.send(command.kind.clone().unwrap()).unwrap();
+                    behaviour.reply_to_commands.then(|| {
+                        hive_message::Kind::CommandReply(CommandReply {
+                            correlation_id: command.correlation_id,
+                            result: Some(command_reply::Result::Telemetry(telemetry(
+                                hive_id,
+                            ))),
+                        })
+                    })
+                },
+                Some(gateway_message::Kind::Ping(_)) => {
+                    behaviour.reply_to_pings.then(|| {
+                        hive_message::Kind::PingReply(PingReply {
+                            status: "OK".into(),
+                            timestamp: None,
+                        })
+                    })
+                },
+                _ => None,
+            };
+            if let Some(kind) = reply {
+                sender.send(HiveMessage { kind: Some(kind) }).await.unwrap();
+            }
+        }
+    });
+    received
+}
+
+// ---------- Connect ----------
+
 #[tokio::test]
 async fn connect_registers_the_hive_at_cc_with_a_callback_port() {
-    let gateway = Harness::start().await;
-    gateway
-        .cc_answers(
-            "POST",
-            "/api/v1/hive/connect",
-            ResponseTemplate::new(200).set_body_json(connect_response()),
-        )
-        .await;
+    let gateway = Harness::with_cc(46_000, 15_000).await;
     let mut client = gateway.client("1").await;
 
     let (mut stream, _keep_open) = open_session(&mut client, "1").await.unwrap();
@@ -204,22 +284,16 @@ async fn connect_registers_the_hive_at_cc_with_a_callback_port() {
     let requests = gateway.cc_received("/api/v1/hive/connect").await;
     assert_eq!(
         requests,
-        vec![
-            json!({"HiveSchema": "http", "HiveIP": "cc-gateway", "HivePort": FIRST_PORT, "HiveID": "1"})
-        ]
+        vec![json!({
+            "HiveSchema": "http", "HiveIP": "cc-gateway",
+            "HivePort": gateway.first_port, "HiveID": "1"
+        })]
     );
 }
 
 #[tokio::test]
 async fn second_hive_gets_the_next_port() {
-    let gateway = Harness::start().await;
-    gateway
-        .cc_answers(
-            "POST",
-            "/api/v1/hive/connect",
-            ResponseTemplate::new(200).set_body_json(connect_response()),
-        )
-        .await;
+    let gateway = Harness::with_cc(46_010, 15_000).await;
 
     let (_first, _keep_first) = open_session(&mut gateway.client("1").await, "1")
         .await
@@ -234,15 +308,13 @@ async fn second_hive_gets_the_next_port() {
         .iter()
         .map(|request| request["HivePort"].as_u64().unwrap())
         .collect();
-    assert_eq!(
-        ports,
-        vec![u64::from(FIRST_PORT), u64::from(FIRST_PORT) + 1]
-    );
+    let first = u64::from(gateway.first_port);
+    assert_eq!(ports, vec![first, first + 1]);
 }
 
 #[tokio::test]
 async fn certificate_of_another_hive_is_denied() {
-    let gateway = Harness::start().await;
+    let gateway = Harness::start(46_020).await;
     let mut client = gateway.client("1").await;
 
     let status = open_session(&mut client, "2").await.unwrap_err();
@@ -256,7 +328,7 @@ async fn certificate_of_another_hive_is_denied() {
 
 #[tokio::test]
 async fn connect_when_cc_is_down_is_unavailable() {
-    let gateway = Harness::start().await;
+    let gateway = Harness::start(46_030).await;
     gateway
         .cc_answers("POST", "/api/v1/hive/connect", ResponseTemplate::new(503))
         .await;
@@ -267,9 +339,11 @@ async fn connect_when_cc_is_down_is_unavailable() {
     assert_eq!(status.code(), Code::Unavailable);
 }
 
+// ---------- Telemetry and ping (hive → CC) ----------
+
 #[tokio::test]
 async fn telemetry_is_forwarded_to_cc() {
-    let gateway = Harness::start().await;
+    let gateway = Harness::start(46_040).await;
     gateway
         .cc_answers(
             "POST",
@@ -300,7 +374,7 @@ async fn telemetry_is_forwarded_to_cc() {
 
 #[tokio::test]
 async fn telemetry_of_a_hive_cc_does_not_know_is_not_found() {
-    let gateway = Harness::start().await;
+    let gateway = Harness::start(46_050).await;
     gateway
         .cc_answers("POST", "/api/v1/hive/telemetry", ResponseTemplate::new(404))
         .await;
@@ -313,7 +387,7 @@ async fn telemetry_of_a_hive_cc_does_not_know_is_not_found() {
 
 #[tokio::test]
 async fn telemetry_for_another_hive_is_denied() {
-    let gateway = Harness::start().await;
+    let gateway = Harness::start(46_060).await;
     let mut client = gateway.client("1").await;
 
     let status = client.send_telemetry(telemetry("2")).await.unwrap_err();
@@ -323,7 +397,7 @@ async fn telemetry_for_another_hive_is_denied() {
 
 #[tokio::test]
 async fn ping_answers_only_when_cc_answers() {
-    let gateway = Harness::start().await;
+    let gateway = Harness::start(46_070).await;
     let mut client = gateway.client("1").await;
     let ping = || PingRequest {
         hive_id: "1".into(),
@@ -345,7 +419,7 @@ async fn ping_answers_only_when_cc_answers() {
 
 #[tokio::test]
 async fn ping_when_cc_fails_is_unavailable() {
-    let gateway = Harness::start().await;
+    let gateway = Harness::start(46_080).await;
     gateway
         .cc_answers("GET", "/api/v1/client/area", ResponseTemplate::new(500))
         .await;
@@ -360,4 +434,167 @@ async fn ping_when_cc_fails_is_unavailable() {
         .unwrap_err();
 
     assert_eq!(status.code(), Code::Unavailable);
+}
+
+// ---------- Commands (CC → hive), request-reply ----------
+
+#[tokio::test]
+async fn command_reaches_the_hive_and_cc_gets_its_telemetry() {
+    let gateway = Harness::with_cc(46_090, 15_000).await;
+    let mut commands = run_hive(&gateway, "1", OBEDIENT).await;
+
+    // Exactly what the lecturer's CC sends.
+    let response = gateway
+        .send_command(
+            gateway.first_port,
+            &json!({
+                "commandType": "Move",
+                "Destination": {"Latitude": 48.71, "Longitude": 38.08},
+                "CommandType": 2,
+                "Timestamp": "2026-12-05T12:00:00+02:00"
+            }),
+        )
+        .await;
+
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.json::<Value>().await.unwrap(),
+        json!({
+            "HiveID": "1",
+            "Location": {"Latitude": 48.7, "Longitude": 38.0},
+            "Speed": 5.0, "Height": 1.0, "State": 2
+        })
+    );
+    let command::Kind::Move(movement) = commands.recv().await.unwrap() else {
+        panic!("expected Move");
+    };
+    let destination = movement.destination.unwrap();
+    assert!((destination.latitude - 48.71).abs() < 1e-9);
+    assert_eq!(movement.height, None);
+}
+
+#[tokio::test]
+async fn each_hive_gets_only_its_own_commands() {
+    let gateway = Harness::with_cc(46_100, 15_000).await;
+    let mut first = run_hive(&gateway, "1", OBEDIENT).await;
+    let mut second = run_hive(&gateway, "2", OBEDIENT).await;
+    let stop = json!({"commandType": "Stop", "StopImmediately": true, "CommandType": 1});
+    let zone = json!({"commandType": "DeleteInterference", "CommandType": 5,
+                      "InterferenceId": "5f0c2a52-9d3e-4c0e-9a51-0c1f3b8f6a11"});
+
+    let to_first = gateway.send_command(gateway.first_port, &stop).await;
+    let to_second = gateway.send_command(gateway.first_port + 1, &zone).await;
+
+    assert_eq!(
+        (to_first.status().as_u16(), to_second.status().as_u16()),
+        (200, 200)
+    );
+    assert!(matches!(first.recv().await, Some(command::Kind::Stop(_))));
+    assert!(matches!(
+        second.recv().await,
+        Some(command::Kind::DeleteInterference(_))
+    ));
+    assert!(first.try_recv().is_err() && second.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn silent_hive_gives_cc_a_gateway_timeout() {
+    let gateway = Harness::with_cc(46_110, 15_000).await;
+    let silent = Behaviour {
+        reply_to_commands: false,
+        reply_to_pings: true,
+    };
+    let _commands = run_hive(&gateway, "1", silent).await;
+
+    let response = gateway
+        .send_command(gateway.first_port, &json!({"commandType": "GetTelemetry"}))
+        .await;
+
+    assert_eq!(response.status(), 504);
+}
+
+#[tokio::test]
+async fn malformed_command_is_a_bad_request() {
+    let gateway = Harness::with_cc(46_120, 15_000).await;
+    let _commands = run_hive(&gateway, "1", OBEDIENT).await;
+
+    let response = gateway
+        .send_command(gateway.first_port, &json!({"commandType": "Fly"}))
+        .await;
+
+    assert_eq!(response.status(), 400);
+}
+
+// ---------- Session lifetime, pings (gateway → hive) ----------
+
+/// Waits until nothing listens on `port` any more.
+async fn wait_until_closed(port: u16) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("callback port still open");
+}
+
+#[tokio::test]
+async fn callback_port_closes_when_the_hive_disconnects() {
+    let gateway = Harness::with_cc(46_130, 15_000).await;
+    let mut client = gateway.client("1").await;
+    let (stream, sender) = open_session(&mut client, "1").await.unwrap();
+    assert!(
+        tokio::net::TcpStream::connect(("127.0.0.1", gateway.first_port))
+            .await
+            .is_ok()
+    );
+
+    drop((stream, sender, client));
+
+    wait_until_closed(gateway.first_port).await;
+}
+
+#[tokio::test]
+async fn hive_that_ignores_pings_is_dropped_after_ten() {
+    // Pings every 50 ms: ten are missed after about half a second.
+    let gateway = Harness::with_cc(46_140, 50).await;
+    let mut client = gateway.client("1").await;
+    let (mut stream, _keep_open) = open_session(&mut client, "1").await.unwrap();
+
+    let mut pings = 0;
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match stream.message().await {
+                Ok(Some(GatewayMessage {
+                    kind: Some(gateway_message::Kind::Ping(_)),
+                })) => {
+                    pings += 1;
+                },
+                Ok(Some(_)) => {},
+                Ok(None) | Err(_) => break,
+            }
+        }
+    })
+    .await;
+
+    assert!(ended.is_ok(), "session still open");
+    assert_eq!(pings, 10);
+    wait_until_closed(gateway.first_port).await;
+}
+
+#[tokio::test]
+async fn hive_that_answers_pings_stays_connected() {
+    let gateway = Harness::with_cc(46_150, 50).await;
+    let _commands = run_hive(&gateway, "1", OBEDIENT).await;
+
+    // Twice as long as it takes to drop a silent hive.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let response = gateway
+        .send_command(gateway.first_port, &json!({"commandType": "GetTelemetry"}))
+        .await;
+    assert_eq!(response.status(), 200);
 }

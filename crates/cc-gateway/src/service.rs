@@ -1,55 +1,79 @@
 //! The HiveLink gRPC service.
 
-use std::sync::Arc;
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 
 use hive_protocol::{
-    cc::ConnectRequest,
+    cc::{ConnectRequest, ConnectResponse},
     hivelink::{
         Connect, GatewayMessage, HiveMessage, PingReply, PingRequest, Telemetry,
         TelemetryAck, gateway_message, hive_link_server::HiveLink, hive_message,
     },
 };
-use tokio::sync::mpsc;
+use opentelemetry::{global, metrics::Histogram};
+use tokio::{net::TcpListener, sync::mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
 use tracing::{Instrument as _, debug, info, info_span, warn};
 
 use crate::{
     cc::{CcClient, CcError},
+    commands,
     config::CallbackConfig,
     convert, identity,
-    registry::Registry,
+    registry::{Link, Registry},
 };
 
 /// Messages buffered per hive before the sender waits.
 const OUTBOUND_BUFFER: usize = 32;
+/// Unanswered pings after which the gateway drops a hive (CC-9).
+const MAX_MISSED_PINGS: u32 = 10;
 
 #[derive(Debug, Clone)]
 pub struct HiveLinkService {
     cc: CcClient,
     registry: Arc<Registry>,
     callback: CallbackConfig,
+    /// CC-11: how long a command from CC takes to reach the hive and back.
+    command_duration: Histogram<f64>,
 }
 
 impl HiveLinkService {
-    pub const fn new(
-        cc: CcClient, registry: Arc<Registry>, callback: CallbackConfig,
-    ) -> Self {
+    pub fn new(cc: CcClient, registry: Arc<Registry>, callback: CallbackConfig) -> Self {
+        let command_duration = global::meter("cc-gateway")
+            .f64_histogram("gateway.command.duration")
+            .with_unit("s")
+            .with_description("Time from a CC command to the hive's reply")
+            .build();
         Self {
             cc,
             registry,
             callback,
+            command_duration,
         }
     }
 
-    /// Registers the hive at CC under a fresh callback port.
+    /// Opens a fresh callback port and registers the hive at CC under it.
+    /// The port listens before CC learns about it: CC may send a command
+    /// right after the connection.
     async fn connect_to_cc(
         &self, connect: &Connect,
-    ) -> Result<(u16, hive_protocol::cc::ConnectResponse), Status> {
+    ) -> Result<(u16, TcpListener, ConnectResponse), Status> {
         let port = self
             .registry
             .reserve_port()
             .ok_or_else(|| Status::resource_exhausted("no free callback port"))?;
+        let listener = match TcpListener::bind((self.callback.bind, port)).await {
+            Ok(listener) => listener,
+            Err(error) => {
+                self.registry.release_port(port);
+                return Err(Status::unavailable(format!(
+                    "cannot open callback port {port}: {error}"
+                )));
+            },
+        };
         let request = ConnectRequest {
             hive_schema: self.callback.scheme.clone(),
             hive_ip: self.callback.host.clone(),
@@ -57,7 +81,7 @@ impl HiveLinkService {
             hive_id: connect.hive_id.clone(),
         };
         match self.cc.connect(&request).await {
-            Ok(response) if response.connect_result => Ok((port, response)),
+            Ok(response) if response.connect_result => Ok((port, listener, response)),
             Ok(_) => {
                 self.registry.release_port(port);
                 Err(Status::unavailable(
@@ -97,7 +121,7 @@ impl HiveLink for HiveLinkService {
         }
 
         let span = info_span!("session", hive_id = %connect.hive_id);
-        let (port, response) = self
+        let (port, listener, response) = self
             .connect_to_cc(&connect)
             .instrument(span.clone())
             .await?;
@@ -110,16 +134,38 @@ impl HiveLink for HiveLinkService {
         };
         // The receiver is still here, so the buffer has room: this cannot fail.
         let _ = outbound.try_send(Ok(ack));
-        let session_id = self.registry.register(&connect.hive_id, port, outbound);
+        let link = Arc::new(Link::new(outbound));
+        let session_id =
+            self.registry
+                .register(&connect.hive_id, port, Arc::clone(&link));
         span.in_scope(|| {
             info!(port, version = %connect.version, sessions = self.registry.len(), "hive connected");
         });
 
+        // 1. Commands from CC on the callback port.
+        tokio::spawn(
+            commands::serve(
+                listener,
+                Arc::clone(&link),
+                self.callback.reply_timeout,
+                self.command_duration.clone(),
+            )
+            .instrument(span.clone()),
+        );
+        // 2. Pings to the hive (CC-9), at the interval CC gave.
+        let interval =
+            Duration::from_millis(u64::from(response.operational_area.ping_interval_ms));
+        tokio::spawn(
+            ping_hive(Arc::clone(&link), connect.hive_id.clone(), interval)
+                .instrument(span.clone()),
+        );
+        // 3. Messages from the hive; when they stop, the session ends.
         let registry = Arc::clone(&self.registry);
         let hive_id = connect.hive_id;
         tokio::spawn(
             async move {
-                read_hive_messages(inbound).await;
+                read_hive_messages(inbound, &link).await;
+                link.closed.cancel();
                 if registry.remove(&hive_id, session_id) {
                     info!(sessions = registry.len(), "hive disconnected");
                 }
@@ -160,17 +206,66 @@ impl HiveLink for HiveLinkService {
     }
 }
 
-/// Reads what the hive sends until it disconnects. Command replies and pings
-/// are handled in the next steps; for now they are only logged.
-async fn read_hive_messages(mut inbound: Streaming<HiveMessage>) {
+/// Reads what the hive sends until it disconnects or the session is closed.
+async fn read_hive_messages(mut inbound: Streaming<HiveMessage>, link: &Link) {
     loop {
-        match inbound.message().await {
-            Ok(Some(message)) => debug!(?message, "message from hive"),
+        let message = tokio::select! {
+            () = link.closed.cancelled() => break,
+            message = inbound.message() => message,
+        };
+        match message {
+            Ok(Some(HiveMessage { kind: Some(kind) })) => match kind {
+                hive_message::Kind::CommandReply(reply) => {
+                    let id = reply.correlation_id.clone();
+                    if !link.pending.complete(reply) {
+                        debug!(correlation_id = %id, "late reply ignored");
+                    }
+                },
+                hive_message::Kind::PingReply(_) => {
+                    link.missed_pings.store(0, Ordering::Relaxed);
+                },
+                hive_message::Kind::Connect(_) => warn!("repeated Connect ignored"),
+            },
+            Ok(Some(HiveMessage { kind: None })) => debug!("empty message ignored"),
             Ok(None) => break,
             Err(status) => {
                 debug!(%status, "stream from hive broken");
                 break;
             },
+        }
+    }
+}
+
+/// Pings the hive every `interval`; after [`MAX_MISSED_PINGS`] pings without
+/// a reply the session is closed (CC-9).
+async fn ping_hive(link: Arc<Link>, hive_id: String, interval: Duration) {
+    if interval.is_zero() {
+        return;
+    }
+    let mut ticker = tokio::time::interval(interval);
+    ticker.tick().await; // The first tick is immediate; the hive just connected.
+    loop {
+        tokio::select! {
+            () = link.closed.cancelled() => return,
+            _ = ticker.tick() => {},
+        }
+        let missed = link.missed_pings.fetch_add(1, Ordering::Relaxed);
+        if missed >= MAX_MISSED_PINGS {
+            warn!(missed, "hive does not answer pings, closing its session");
+            let _ = link
+                .outbound
+                .try_send(Err(Status::unavailable("no answer to 10 pings")));
+            link.closed.cancel();
+            return;
+        }
+        let ping = GatewayMessage {
+            kind: Some(gateway_message::Kind::Ping(PingRequest {
+                hive_id: hive_id.clone(),
+                timestamp: Some(convert::timestamp(jiff::Timestamp::now())),
+            })),
+        };
+        if link.outbound.send(Ok(ping)).await.is_err() {
+            return;
         }
     }
 }

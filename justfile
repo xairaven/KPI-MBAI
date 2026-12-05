@@ -21,7 +21,7 @@ test *args:
 
 # Licenses, advisories, duplicate and unknown sources of dependencies
 deny:
-    cargo deny check
+    cargo deny check --hide-inclusion-graph
 
 # Everything CI runs
 ci: lint test deny proto

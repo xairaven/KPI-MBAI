@@ -65,3 +65,48 @@ pub fn telemetry(value: hivelink::Telemetry) -> Result<cc::Telemetry, Status> {
         state,
     })
 }
+
+/// A command from CC, as pushed into the hive's stream.
+pub fn command(value: cc::Command, correlation_id: String) -> hivelink::Command {
+    use hivelink::command::Kind;
+
+    let kind = match value.kind {
+        cc::CommandKind::Move {
+            destination,
+            height,
+        } => Kind::Move(hivelink::Move {
+            destination: Some(location(destination)),
+            height,
+        }),
+        cc::CommandKind::Stop { immediately } => {
+            Kind::Stop(hivelink::Stop { immediately })
+        },
+        cc::CommandKind::GetTelemetry => Kind::GetTelemetry(hivelink::GetTelemetry {}),
+        cc::CommandKind::SetInterference(zone) => {
+            Kind::SetInterference(hivelink::SetInterference {
+                interference: Some(interference(&zone)),
+            })
+        },
+        cc::CommandKind::DeleteInterference { id } => {
+            Kind::DeleteInterference(hivelink::DeleteInterference {
+                interference_id: id.to_string(),
+            })
+        },
+    };
+    hivelink::Command {
+        correlation_id,
+        issued_at: value.issued_at.map(timestamp),
+        kind: Some(kind),
+    }
+}
+
+/// Name of a command for logs and metrics.
+pub const fn command_name(kind: &cc::CommandKind) -> &'static str {
+    match kind {
+        cc::CommandKind::Move { .. } => "Move",
+        cc::CommandKind::Stop { .. } => "Stop",
+        cc::CommandKind::GetTelemetry => "GetTelemetry",
+        cc::CommandKind::SetInterference(_) => "SetInterference",
+        cc::CommandKind::DeleteInterference { .. } => "DeleteInterference",
+    }
+}

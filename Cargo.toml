@@ -27,6 +27,7 @@ hive-common = { path = "crates/hive-common" }
 hive-protocol = { path = "crates/hive-protocol" }
 
 anyhow = "1.0.105"
+axum = "0.8.9"
 clap = { version = "4.6.10", features = ["derive"] }
 figment = { version = "0.10.19", features = ["env", "toml"] }
 humantime-serde = "1.1.1"

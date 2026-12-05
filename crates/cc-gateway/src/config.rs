@@ -1,7 +1,12 @@
 //! Layered configuration: defaults → TOML file → `GATEWAY_*` environment
 //! variables (`__` for nesting), like the hive's.
 
-use std::{net::SocketAddr, ops::RangeInclusive, path::Path, time::Duration};
+use std::{
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    ops::RangeInclusive,
+    path::Path,
+    time::Duration,
+};
 
 use figment::{
     Figment,
@@ -66,6 +71,12 @@ pub struct CallbackConfig {
     pub first_port: u16,
     #[serde(default = "default_last_port")]
     pub last_port: u16,
+    /// Local address the callback ports are opened on.
+    #[serde(default = "default_bind")]
+    pub bind: IpAddr,
+    /// How long CC waits for the hive's answer to a command (then 504).
+    #[serde(default = "default_reply_timeout", with = "humantime_serde")]
+    pub reply_timeout: Duration,
 }
 
 impl CallbackConfig {
@@ -96,6 +107,14 @@ const fn default_first_port() -> u16 {
 
 const fn default_last_port() -> u16 {
     6099
+}
+
+const fn default_bind() -> IpAddr {
+    IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+}
+
+const fn default_reply_timeout() -> Duration {
+    Duration::from_secs(5)
 }
 
 const fn default_request_timeout() -> Duration {

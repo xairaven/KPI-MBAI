@@ -4,6 +4,7 @@
 //! A library plus a thin `main`, so tests can run the real server in-process.
 
 mod cc;
+mod commands;
 pub mod config;
 mod convert;
 mod identity;
