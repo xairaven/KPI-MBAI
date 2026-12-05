@@ -12,6 +12,7 @@ readme.workspace = true
 categories.workspace = true
 
 [dependencies]
+hive-common = { workspace = true }
 hive-protocol = { workspace = true }
 
 anyhow = { workspace = true }
@@ -20,7 +21,6 @@ humantime-serde = { workspace = true }
 serde = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]

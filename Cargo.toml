@@ -22,22 +22,37 @@ panic = "abort"
 strip = "symbols"
 
 [workspace.dependencies]
+hive-common = { path = "crates/hive-common" }
 hive-protocol = { path = "crates/hive-protocol" }
 
 anyhow = "1.0.105"
 figment = { version = "0.10.19", features = ["env", "toml"] }
 humantime-serde = "1.1.1"
 jiff = { version = "1.1.0", features = ["serde"] }
+# OpenTelemetry: traces, metrics and logs over OTLP/HTTP (protobuf), sent by
+# background threads, hence the blocking HTTP client.
+opentelemetry = { version = "0.33.1", default-features = false, features = ["logs", "metrics", "trace"] }
+opentelemetry-appender-tracing = "0.33.1"
+opentelemetry-otlp = { version = "0.33.1", default-features = false, features = [
+    "http-proto",
+    "logs",
+    "metrics",
+    "reqwest-blocking-client",
+    "trace",
+] }
+opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["logs", "metrics", "trace"] }
 prost = "0.14.6"
 prost-types = "0.14.6"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
+tokio-util = "0.7.20"
 tonic = "0.14.9"
 tonic-prost = "0.14.9"
 tonic-prost-build = "0.14.9"
 tracing = "0.1.44"
+tracing-opentelemetry = { version = "0.34.0", default-features = false }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 url = { version = "2.5.9", features = ["serde"] }
 uuid = { version = "1.29.3", features = ["serde"] }

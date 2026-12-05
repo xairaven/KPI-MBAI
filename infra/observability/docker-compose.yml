@@ -1,0 +1,21 @@
+# Grafana LGTM: OpenTelemetry Collector + Loki (logs) + Grafana + Tempo
+# (traces) + Prometheus (metrics) in one container, for development.
+#
+# Services send OTLP to http://localhost:4318 (HTTP) or :4317 (gRPC);
+# Grafana: http://localhost:3000 (admin / admin).
+
+name: observability
+
+services:
+  lgtm:
+    image: grafana/otel-lgtm:0.41.2
+    ports:
+      - "3000:3000" # Grafana
+      - "4317:4317" # OTLP gRPC
+      - "4318:4318" # OTLP HTTP
+    volumes:
+      - lgtm-data:/data
+    restart: unless-stopped
+
+volumes:
+  lgtm-data:

@@ -45,3 +45,11 @@ emulator-up:
 # Stop the lecturer's system
 emulator-down:
     docker compose -f infra/hiveemulator/docker-compose.yml down
+
+# Start Grafana LGTM (http://localhost:3000, OTLP on :4317 / :4318)
+observability-up:
+    docker compose -f infra/observability/docker-compose.yml up -d
+
+# Stop Grafana LGTM (data stays in the volume)
+observability-down:
+    docker compose -f infra/observability/docker-compose.yml down
