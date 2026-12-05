@@ -1,0 +1,9 @@
+# cargo-nextest: https://nexte.st/docs/configuration/
+
+[profile.default]
+# Report a test as slow after 10 s, kill it after 3 × 10 s.
+slow-timeout = { period = "10s", terminate-after = 3 }
+
+[profile.ci]
+# In CI show every failure, not only the first one.
+fail-fast = false
