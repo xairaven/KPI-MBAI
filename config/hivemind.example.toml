@@ -43,4 +43,4 @@ max_delay = "30s"
 # CC sends 30 s; shorter is handier for demos.
 telemetry_interval = "5s"
 # ping_interval = "5s"
-# speed = 20.0  # m/s
+# speed = 60.0  # km/h, like CC (CC sends 5)

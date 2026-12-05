@@ -38,7 +38,7 @@ pub struct Hive {
     /// `None` until the first connection when the config has no start point.
     pub position: Option<Location>,
     pub height: f64,
-    /// Meters per second.
+    /// Kilometers per hour, as CC sends it (`InitialSpeed_KM`).
     pub speed: f64,
     /// Initial state from CC (HM-2), `None` before the first connection.
     pub area: Option<OperationalArea>,

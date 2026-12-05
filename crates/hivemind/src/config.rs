@@ -133,7 +133,7 @@ pub struct Overrides {
     pub telemetry_interval: Option<Duration>,
     #[serde(default, with = "humantime_serde")]
     pub ping_interval: Option<Duration>,
-    /// Meters per second.
+    /// Kilometers per hour, like the speed CC sends.
     pub speed: Option<f64>,
 }
 

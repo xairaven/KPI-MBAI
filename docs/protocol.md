@@ -146,8 +146,8 @@ and the PDF variants:
 
 | Value | Decision |
 |---|---|
-| `Speed` | **m/s** (CC sends 5 → 18 km/h, a 1 km leg takes ~3 min on the map). Movement step = `speed × dt` along the great circle (HM-5). |
-| `Height` | reported as given by CC, not interpreted; changed only by Move with `Height` |
+| `Speed` | **km/h**, as CC names it (`InitialSpeed_KM` in `GET /api/v1/client/area`). CC sends 5, so a 1 km leg takes 12 min; `overrides.speed` speeds up demos. Movement step = `speed × dt` along the great circle (HM-5). |
+| `Height` | **km**, as CC names it (`InitialHeight_KM`); reported as given, changed only by Move with `Height` |
 | Area | a **circle** (`InitialLocation` + `RadiusKM`), not a polygon; the hive never leaves it |
 | Start position | `hive.initial_location` from config; if absent, the area center |
 | After reconnect | the hive keeps its current position, takes area, speed, intervals and EW zones from the new answer |
