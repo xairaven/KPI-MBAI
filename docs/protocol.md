@@ -148,7 +148,9 @@ and the PDF variants:
 |---|---|
 | `Speed` | **km/h**, as CC names it (`InitialSpeed_KM` in `GET /api/v1/client/area`). CC sends 5, so a 1 km leg takes 12 min; `overrides.speed` speeds up demos. Movement step = `speed × dt` along the great circle (HM-5). |
 | `Height` | **km**, as CC names it (`InitialHeight_KM`); reported as given, changed only by Move with `Height` |
-| Area | a **circle** (`InitialLocation` + `RadiusKM`), not a polygon; the hive never leaves it |
+| Area | a **circle** (`InitialLocation` + `RadiusKM`), not a polygon; the hive never leaves it: a Move destination outside is moved to the border, in the same direction from the center |
+| Stop | `StopImmediately: true` (what CC sends, and the PDF Stop without payload): stop now. `false`: finish the current leg of the route, then stop |
+| Movement | every `movement.tick` (1 s) the hive flies `speed × dt` (real elapsed time) towards the next route point, never overshooting; Move answers with State 2, arrival switches to State 1 |
 | Start position | `hive.initial_location` from config; if absent, the area center |
 | After reconnect | the hive keeps its current position, takes area, speed, intervals and EW zones from the new answer |
 | In state Error | movement is paused (the hive holds position), `State = 3` |

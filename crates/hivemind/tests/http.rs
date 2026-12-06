@@ -14,8 +14,8 @@ use hive_common::shutdown::CancellationToken;
 use hive_protocol::cc::HiveState;
 use hivemind::{
     config::{
-        ApiConfig, CcConfig, Config, Coordinates, HiveConfig, LinkConfig, Overrides,
-        RetryConfig,
+        ApiConfig, CcConfig, Config, Coordinates, HiveConfig, LinkConfig, MovementConfig,
+        Overrides, RetryConfig,
     },
     state::{Connection, Hive, SharedHive},
 };
@@ -100,6 +100,9 @@ impl World {
                 min_delay: Duration::from_millis(50),
                 max_delay: Duration::from_millis(200),
             },
+            movement: MovementConfig {
+                tick: Duration::from_millis(50),
+            },
             overrides: Overrides::default(),
         };
         let hive = SharedHive::new(Hive::new("1".into(), Some(START.into())));
@@ -181,11 +184,6 @@ async fn cc_commands_in_both_formats_are_answered_with_telemetry() {
         world.hive_port().await
     );
     let client = reqwest::Client::new();
-    let expected = json!({
-        "HiveID": "1",
-        "Location": {"Latitude": START.latitude, "Longitude": START.longitude},
-        "Speed": 0.0, "Height": 1.0, "State": 1
-    });
 
     // The real CC format…
     let real = client
@@ -206,10 +204,21 @@ async fn cc_commands_in_both_formats_are_answered_with_telemetry() {
         .await
         .unwrap();
 
-    assert_eq!(real.status(), 200);
-    assert_eq!(real.json::<Value>().await.unwrap(), expected);
-    assert_eq!(pdf.status(), 200);
-    assert_eq!(pdf.json::<Value>().await.unwrap(), expected);
+    // Both are answered with the telemetry after the command: the hive is
+    // already flying (Move, 5 km/h). The position is not compared: it
+    // changes by centimeters every 50 ms tick.
+    for response in [real, pdf] {
+        assert_eq!(response.status(), 200);
+        let telemetry: Value = response.json().await.unwrap();
+        assert_eq!(
+            (
+                &telemetry["HiveID"],
+                &telemetry["State"],
+                &telemetry["Speed"]
+            ),
+            (&json!("1"), &json!(2), &json!(5.0))
+        );
+    }
 }
 
 #[tokio::test]

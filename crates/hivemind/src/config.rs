@@ -31,6 +31,8 @@ pub struct Config {
     #[serde(default)]
     pub retry: RetryConfig,
     #[serde(default)]
+    pub movement: MovementConfig,
+    #[serde(default)]
     pub overrides: Overrides,
 }
 
@@ -122,6 +124,27 @@ pub struct RetryConfig {
     pub min_delay: Duration,
     #[serde(default = "default_max_delay", with = "humantime_serde")]
     pub max_delay: Duration,
+}
+
+/// Movement emulation (HM-5).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MovementConfig {
+    /// How often the position is updated; each step covers `speed × dt`.
+    #[serde(default = "default_tick", with = "humantime_serde")]
+    pub tick: Duration,
+}
+
+impl Default for MovementConfig {
+    fn default() -> Self {
+        Self {
+            tick: default_tick(),
+        }
+    }
+}
+
+const fn default_tick() -> Duration {
+    Duration::from_secs(1)
 }
 
 /// Values that replace the ones from CC, e.g. a short telemetry interval

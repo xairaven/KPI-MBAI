@@ -6,7 +6,9 @@
 mod api;
 mod commands;
 pub mod config;
+mod geo;
 mod link;
+mod movement;
 mod session;
 pub mod state;
 
@@ -51,7 +53,12 @@ pub async fn run_with(
         api::serve(listener, hive.clone(), accept_commands, shutdown.clone())
             .instrument(Span::current()),
     );
+    let movement = tokio::spawn(
+        movement::run(hive.clone(), config.movement.tick, shutdown.clone())
+            .instrument(Span::current()),
+    );
     session::run(&config, link, hive, shutdown).await;
+    movement.await?;
     api.await??;
     info!("hive stopped");
     Ok(())

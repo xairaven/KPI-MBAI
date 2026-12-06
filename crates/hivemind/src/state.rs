@@ -4,13 +4,16 @@
 //! telemetry), which both the gRPC and the HTTP link produce.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
 };
 
 use hive_protocol::cc::{HiveState, Interference, Location, OperationalArea, Telemetry};
 use serde::Serialize;
 use uuid::Uuid;
+
+use crate::movement;
 
 /// Connection to Communication Control (see `docs/diagrams/png/hive-state.png`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -37,6 +40,8 @@ pub struct Hive {
     pub motion: Motion,
     /// `None` until the first connection when the config has no start point.
     pub position: Option<Location>,
+    /// Points still to fly through; the last one is the destination.
+    pub route: VecDeque<Location>,
     pub height: f64,
     /// Kilometers per hour, as CC sends it (`InitialSpeed_KM`).
     pub speed: f64,
@@ -57,6 +62,7 @@ impl Hive {
             connection: Connection::Connecting,
             motion: Motion::Stop,
             position: start,
+            route: VecDeque::new(),
             height: 0.0,
             speed: 0.0,
             area: None,
@@ -94,6 +100,30 @@ impl Hive {
         }
     }
 
+    /// Moves the hive for `dt` along its route (HM-5). Stands still when
+    /// stopped or in Error (the hive holds its position without a link).
+    pub fn advance(&mut self, dt: Duration) -> Option<Progress> {
+        if self.motion == Motion::Stop || self.connection == Connection::Error {
+            return None;
+        }
+        let (Some(position), Some(&target)) = (self.position, self.route.front()) else {
+            self.motion = Motion::Stop;
+            return None;
+        };
+        let step = movement::step(position, target, self.speed, dt);
+        self.position = Some(step.position);
+        if !step.reached {
+            return None;
+        }
+        self.route.pop_front();
+        if self.route.is_empty() {
+            self.motion = Motion::Stop;
+            Some(Progress::Arrived(target))
+        } else {
+            Some(Progress::WaypointPassed(target))
+        }
+    }
+
     /// Current telemetry; `None` while the hive has no position yet.
     pub fn telemetry(&self) -> Option<Telemetry> {
         Some(Telemetry {
@@ -107,6 +137,15 @@ impl Hive {
             state: self.reported_state(),
         })
     }
+}
+
+/// What a movement step achieved, for logging.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Progress {
+    /// An intermediate point of the route.
+    WaypointPassed(Location),
+    /// The last point: the hive stopped (state Stop).
+    Arrived(Location),
 }
 
 /// The state shared by the hive's tasks. A `std` mutex: nobody holds it

@@ -18,8 +18,8 @@ use hive_common::shutdown::CancellationToken;
 use hive_protocol::cc::HiveState;
 use hivemind::{
     config::{
-        ApiConfig, Config, Coordinates, GatewayConfig, HiveConfig, LinkConfig, Overrides,
-        RetryConfig, TlsConfig,
+        ApiConfig, Config, Coordinates, GatewayConfig, HiveConfig, LinkConfig,
+        MovementConfig, Overrides, RetryConfig, TlsConfig,
     },
     state::{Connection, Hive, SharedHive},
 };
@@ -130,6 +130,10 @@ impl World {
 
     /// Starts hive `id` (with the certificate of hive 1) and returns its state.
     fn start_hive(&self, id: &str) -> SharedHive {
+        self.start_hive_with(id, Overrides::default())
+    }
+
+    fn start_hive_with(&self, id: &str, overrides: Overrides) -> SharedHive {
         let file =
             |name: &str| self.certs.path().join(name).to_string_lossy().into_owned();
         let config = Config {
@@ -156,7 +160,10 @@ impl World {
                 min_delay: Duration::from_millis(50),
                 max_delay: Duration::from_millis(200),
             },
-            overrides: Overrides::default(),
+            movement: MovementConfig {
+                tick: Duration::from_millis(50),
+            },
+            overrides,
         };
         let hive = SharedHive::new(Hive::new(id.into(), Some(START.into())));
         tokio::spawn(hivemind::run_with(
@@ -340,4 +347,45 @@ async fn hive_with_a_foreign_certificate_is_never_registered() {
 
     assert_eq!(hive.snapshot().connection, Connection::Connecting);
     assert_eq!(world.cc_requests("/api/v1/hive/connect").await, 0);
+}
+
+#[tokio::test]
+async fn move_command_flies_the_hive_to_the_destination_and_stops_it() {
+    let world = World::running(47_050, 15_000).await;
+    // 3600 km/h = 1 km/s, so the test does not wait for minutes.
+    let fast = Overrides {
+        speed: Some(3600.0),
+        ..Overrides::default()
+    };
+    let hive = world.start_hive_with("1", fast);
+    wait_for(&hive, "connection", |hive| {
+        hive.connection == Connection::Connected
+    })
+    .await;
+    let destination = json!({"Latitude": 48.722, "Longitude": 38.095}); // ~300 m away
+
+    let response = reqwest::Client::new()
+        .post(format!(
+            "http://127.0.0.1:{}/api/v1/command",
+            world.first_port
+        ))
+        .json(
+            &json!({"commandType": "Move", "Destination": destination, "CommandType": 2}),
+        )
+        .send()
+        .await
+        .unwrap();
+
+    // HM-5: the answer already says Move.
+    assert_eq!(response.json::<Value>().await.unwrap()["State"], json!(2));
+    // It arrives exactly at the destination and stops (HM-6 semantics).
+    wait_for(&hive, "arrival", |hive| {
+        hive.motion == hivemind::state::Motion::Stop
+    })
+    .await;
+    let state = hive.snapshot();
+    let position = state.position.unwrap();
+    assert!((position.latitude - 48.722).abs() < 1e-9);
+    assert!((position.longitude - 38.095).abs() < 1e-9);
+    assert_eq!(state.reported_state(), HiveState::Stop);
 }

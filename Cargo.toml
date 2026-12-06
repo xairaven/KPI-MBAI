@@ -49,6 +49,8 @@ opentelemetry-otlp = { version = "0.33.1", default-features = false, features = 
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["logs", "metrics", "trace"] }
 prost = "0.14.6"
 prost-types = "0.14.6"
+# Property-based tests: geometry and movement hold for any input.
+proptest = "1.12.0"
 # HTTP client to Communication Control.
 reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
 # Certificates for mTLS; `x509-parser` to load an existing CA from PEM.
