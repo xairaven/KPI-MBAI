@@ -44,10 +44,14 @@ locals {
     "2" = { latitude = 48.68, longitude = 38.04 }
   }
 
-  # Settings every hive shares.
+  # Settings every hive shares. The overrides suit a demonstration: movement
+  # visible on the map (180 km/h instead of CC's 5), telemetry every 5 s, and
+  # HM-9 (10 failed pings -> Error) in 30 s instead of 2.5 minutes.
   common_env = {
     RUST_LOG                               = "info"
     HIVEMIND_OVERRIDES__TELEMETRY_INTERVAL = "5s"
+    HIVEMIND_OVERRIDES__PING_INTERVAL      = "3s"
+    HIVEMIND_OVERRIDES__SPEED              = "180"
   }
 
   # The public name of hive-3: <app>.<environment's default domain>.
