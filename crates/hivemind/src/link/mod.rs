@@ -5,8 +5,9 @@ pub mod grpc;
 pub mod http;
 
 use hive_protocol::{
-    cc::{Interference, OperationalArea},
+    cc::{Interference, OperationalArea, Telemetry},
     client::{CcClient, CcError},
+    convert,
     hivelink::GatewayMessage,
 };
 use tonic::{Code, Streaming};
@@ -82,6 +83,16 @@ impl Link {
     }
 }
 
+/// Why telemetry did not reach CC.
+#[derive(Debug, thiserror::Error)]
+pub enum SendError {
+    /// CC does not know the hive (it restarted): connect again.
+    #[error("Communication Control does not know the hive")]
+    Forgotten,
+    #[error("{0}")]
+    Failed(String),
+}
+
 /// Calls the hive makes to CC.
 #[derive(Debug, Clone)]
 pub enum Caller {
@@ -98,6 +109,37 @@ impl Caller {
                 caller.ping().await.map_err(|status| status.to_string())
             },
             Self::Http(client) => client.probe().await.map_err(|error| error.to_string()),
+        }
+    }
+
+    /// `POST /api/v1/hive/telemetry`, directly or through the gateway (HM-3).
+    pub async fn send_telemetry(
+        &mut self, telemetry: &Telemetry,
+    ) -> Result<(), SendError> {
+        match self {
+            Self::Grpc(caller) => {
+                let message = convert::telemetry(telemetry, jiff::Timestamp::now());
+                caller.send_telemetry(message).await.map_err(|status| {
+                    if status.code() == Code::NotFound {
+                        SendError::Forgotten
+                    } else {
+                        SendError::Failed(status.to_string())
+                    }
+                })
+            },
+            Self::Http(client) => {
+                client
+                    .telemetry(telemetry)
+                    .await
+                    .map(drop)
+                    .map_err(|error| {
+                        if matches!(error, CcError::NotFound) {
+                            SendError::Forgotten
+                        } else {
+                            SendError::Failed(error.to_string())
+                        }
+                    })
+            },
         }
     }
 }

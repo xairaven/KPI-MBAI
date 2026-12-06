@@ -70,6 +70,17 @@ impl World {
         }
     }
 
+    async fn cc_takes_telemetry(&self) {
+        Mock::given(method("POST"))
+            .and(path("/api/v1/hive/telemetry"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"Timestamp": "2026-12-06T10:00:00Z"})),
+            )
+            .mount(&self.cc)
+            .await;
+    }
+
     async fn cc_pings(&self, status: u16) {
         Mock::given(method("GET"))
             .and(path("/api/v1/client/area"))
@@ -152,6 +163,7 @@ async fn wait_for(
 async fn connected_hive(world: &World) -> SharedHive {
     world.cc_accepts(15_000, None).await;
     world.cc_pings(200).await;
+    world.cc_takes_telemetry().await;
     let hive = world.start_hive();
     wait_for(&hive, "connection", |hive| {
         hive.connection == Connection::Connected
@@ -261,6 +273,7 @@ async fn silent_cc_puts_the_hive_into_error_and_it_reconnects() {
     let world = World::new().await;
     world.cc_accepts(30, Some(1)).await;
     world.cc_pings(500).await;
+    world.cc_takes_telemetry().await;
     let hive = world.start_hive();
 
     wait_for(&hive, "Error", |hive| hive.connection == Connection::Error).await;
@@ -269,4 +282,28 @@ async fn silent_cc_puts_the_hive_into_error_and_it_reconnects() {
     world.cc_accepts(15_000, None).await;
     wait_for(&hive, "reconnection", |hive| hive.connections == 2).await;
     assert_eq!(hive.snapshot().connection, Connection::Connected);
+}
+
+#[tokio::test]
+async fn telemetry_goes_directly_to_cc() {
+    let world = World::new().await;
+    connected_hive(&world).await;
+
+    // The first telemetry is sent right after connecting.
+    let sent = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let requests = world.cc.received_requests().await.unwrap();
+            if let Some(request) = requests
+                .iter()
+                .find(|request| request.url.path() == "/api/v1/hive/telemetry")
+            {
+                break request.body_json::<Value>().unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("no telemetry");
+
+    assert_eq!((&sent["HiveID"], &sent["State"]), (&json!("1"), &json!(1)));
 }

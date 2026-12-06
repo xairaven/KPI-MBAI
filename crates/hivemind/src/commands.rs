@@ -11,6 +11,7 @@ use crate::{
     avoidance::PlanError,
     geo,
     state::{Hive, SharedHive},
+    telemetry::Trigger,
 };
 
 /// Why a command was not executed.
@@ -26,12 +27,19 @@ pub enum CommandError {
 
 /// Executes a command and answers with the hive's telemetry after it (HM-7;
 /// the PDF protocol: "the hive answers a command with its telemetry").
-pub fn handle(command: &Command, hive: &SharedHive) -> Result<Telemetry, CommandError> {
+pub fn handle(
+    command: &Command, hive: &SharedHive, trigger: &Trigger,
+) -> Result<Telemetry, CommandError> {
     let name = convert::command_name(&command.kind);
     let result = hive.update(|hive| {
         apply(hive, &command.kind)?;
         hive.telemetry().ok_or(CommandError::PositionUnknown)
     });
+    // HM-7: "the system sends its current state" — to CC as well, not only
+    // in the answer.
+    if result.is_ok() && matches!(command.kind, CommandKind::GetTelemetry) {
+        trigger.fire();
+    }
     match &result {
         Ok(telemetry) => {
             info!(command = name, state = ?telemetry.state, "command executed");
@@ -156,7 +164,8 @@ mod tests {
 
     fn handled(hive: Hive, kind: CommandKind) -> (Hive, Result<Telemetry, CommandError>) {
         let shared = SharedHive::new(hive);
-        let result = handle(&command(kind), &shared);
+        let (trigger, _requests) = crate::telemetry::channel();
+        let result = handle(&command(kind), &shared, &trigger);
         (shared.snapshot(), result)
     }
 

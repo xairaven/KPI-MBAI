@@ -12,6 +12,7 @@ mod link;
 mod movement;
 mod session;
 pub mod state;
+mod telemetry;
 
 use anyhow::Context as _;
 use hive_common::shutdown::CancellationToken;
@@ -48,18 +49,26 @@ pub async fn run_with(
     };
     hive.update(|hive| hive.avoidance.margin_km = config.avoidance.margin_km);
     let accept_commands = matches!(link, Link::Http(_));
+    // "Send the telemetry now": from the API and GetTelemetry to the session.
+    let (trigger, requests) = telemetry::channel();
     info!(api = %listener.local_addr()?, transport = if accept_commands { "http" } else { "grpc" }, "hive started");
 
     // A spawned task does not inherit the span; pass it on explicitly.
     let api = tokio::spawn(
-        api::serve(listener, hive.clone(), accept_commands, shutdown.clone())
-            .instrument(Span::current()),
+        api::serve(
+            listener,
+            hive.clone(),
+            trigger.clone(),
+            accept_commands,
+            shutdown.clone(),
+        )
+        .instrument(Span::current()),
     );
     let movement = tokio::spawn(
         movement::run(hive.clone(), config.movement.tick, shutdown.clone())
             .instrument(Span::current()),
     );
-    session::run(&config, link, hive, shutdown).await;
+    session::run(&config, link, hive, trigger, requests, shutdown).await;
     movement.await?;
     api.await??;
     info!("hive stopped");

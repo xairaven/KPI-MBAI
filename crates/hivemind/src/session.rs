@@ -17,10 +17,14 @@ use crate::{
     config::Config,
     link::{Caller, Connected, Link, LinkError, grpc::Responder},
     state::{Connection, SharedHive},
+    telemetry::{self, Requests, Trigger},
 };
 
 /// Pings to CC that may fail in a row before the hive gives up the session.
 const MAX_FAILED_PINGS: u32 = 10;
+/// Shortest ping and telemetry interval: `interval(0)` would panic, and a
+/// hive flooding CC helps nobody.
+const MIN_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Why a session ended.
 #[derive(Debug)]
@@ -29,6 +33,8 @@ enum End {
     LinkLost(String),
     /// CC did not answer [`MAX_FAILED_PINGS`] pings in a row (HM-9).
     CcSilent,
+    /// CC answered telemetry with 404: it does not know the hive (restarted).
+    Forgotten,
 }
 
 impl fmt::Display for End {
@@ -36,13 +42,15 @@ impl fmt::Display for End {
         match self {
             Self::LinkLost(reason) => write!(f, "link lost: {reason}"),
             Self::CcSilent => write!(f, "{MAX_FAILED_PINGS} pings without an answer"),
+            Self::Forgotten => write!(f, "Communication Control does not know the hive"),
         }
     }
 }
 
 /// Keeps the hive connected until `shutdown`.
 pub async fn run(
-    config: &Config, link: Link, hive: SharedHive, shutdown: CancellationToken,
+    config: &Config, link: Link, hive: SharedHive, trigger: Trigger,
+    mut requests: Requests, shutdown: CancellationToken,
 ) {
     loop {
         let session = tokio::select! {
@@ -51,10 +59,16 @@ pub async fn run(
         };
         let end = tokio::select! {
             () = shutdown.cancelled() => return,
-            end = serve(session, config, &hive) => end,
+            end = serve(session, config, &hive, &trigger, &mut requests) => end,
         };
         warn!(reason = %end, "session ended, reconnecting");
-        hive.update(|hive| hive.connection = Connection::Error);
+        // A link failure is an Error (HM-9); a CC that merely forgot the hive
+        // is a plain reconnect (see the hive state diagram).
+        let next = match end {
+            End::Forgotten => Connection::Connecting,
+            End::LinkLost(_) | End::CcSilent => Connection::Error,
+        };
+        hive.update(|hive| hive.connection = next);
     }
 }
 
@@ -95,37 +109,56 @@ async fn connect(config: &Config, link: &Link, hive: &SharedHive) -> Connected {
 }
 
 /// Serves one session until it ends.
-async fn serve(connected: Connected, config: &Config, hive: &SharedHive) -> End {
+async fn serve(
+    connected: Connected, config: &Config, hive: &SharedHive, trigger: &Trigger,
+    requests: &mut Requests,
+) -> End {
     let Connected {
         area,
         zones,
         caller,
         stream,
     } = connected;
-    let ping_interval = config
-        .overrides
-        .ping_interval
-        .unwrap_or_else(|| Duration::from_millis(u64::from(area.ping_interval_ms)));
+    let ping_interval = interval(config.overrides.ping_interval, area.ping_interval_ms);
+    let telemetry_interval = interval(
+        config.overrides.telemetry_interval,
+        area.telemetry_interval_ms,
+    );
     if let Err(error) =
         hive.update(|hive| hive.connected(area, zones, config.overrides.speed))
     {
         warn!(%error, "the EW zones close the way, the hive stopped");
     }
-    info!(?ping_interval, "initial state stored");
+    info!(?ping_interval, ?telemetry_interval, "initial state stored");
 
-    match stream {
-        Some((inbound, responder)) => tokio::select! {
-            end = read_gateway(inbound, &responder, hive) => end,
-            end = ping_cc(caller, ping_interval, hive) => end,
-        },
-        // HTTP mode: commands arrive at the API; only the pings run here.
-        None => ping_cc(caller, ping_interval, hive).await,
+    let pings = ping_cc(caller.clone(), ping_interval, hive);
+    let telemetry = telemetry::run(caller, telemetry_interval, hive, requests);
+    if let Some((inbound, responder)) = stream {
+        tokio::select! {
+            end = read_gateway(inbound, &responder, hive, trigger) => end,
+            end = pings => end,
+            telemetry::Forgotten = telemetry => End::Forgotten,
+        }
+    } else {
+        // HTTP mode: commands arrive at the API.
+        tokio::select! {
+            end = pings => end,
+            telemetry::Forgotten = telemetry => End::Forgotten,
+        }
     }
+}
+
+/// The configured override, or the interval CC gave, never below [`MIN_INTERVAL`].
+fn interval(configured: Option<Duration>, from_cc_ms: u32) -> Duration {
+    configured
+        .unwrap_or_else(|| Duration::from_millis(u64::from(from_cc_ms)))
+        .max(MIN_INTERVAL)
 }
 
 /// Commands and pings from the gateway.
 async fn read_gateway(
     mut inbound: Streaming<GatewayMessage>, responder: &Responder, hive: &SharedHive,
+    trigger: &Trigger,
 ) -> End {
     loop {
         let message = match inbound.message().await {
@@ -136,7 +169,9 @@ async fn read_gateway(
         let delivered = match message.kind {
             Some(gateway_message::Kind::Ping(_)) => responder.pong().await,
             Some(gateway_message::Kind::Command(command)) => {
-                responder.reply(handle_command(command, hive)).await
+                responder
+                    .reply(handle_command(command, hive, trigger))
+                    .await
             },
             Some(gateway_message::Kind::ConnectAck(_)) | None => true,
         };
@@ -147,10 +182,12 @@ async fn read_gateway(
 }
 
 /// A command from the stream, answered over the stream (request-reply).
-fn handle_command(command: hivelink::Command, hive: &SharedHive) -> CommandReply {
+fn handle_command(
+    command: hivelink::Command, hive: &SharedHive, trigger: &Trigger,
+) -> CommandReply {
     let correlation_id = command.correlation_id.clone();
     let result = match convert::command_from(command) {
-        Ok(command) => match commands::handle(&command, hive) {
+        Ok(command) => match commands::handle(&command, hive, trigger) {
             Ok(telemetry) => command_reply::Result::Telemetry(convert::telemetry(
                 &telemetry,
                 jiff::Timestamp::now(),

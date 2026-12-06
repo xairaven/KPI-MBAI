@@ -88,8 +88,34 @@ impl World {
         world
             .cc_answers("GET", "/api/v1/client/area", ResponseTemplate::new(200))
             .await;
+        world.cc_takes_telemetry().await;
         world.start_gateway().await;
         world
+    }
+
+    async fn cc_takes_telemetry(&self) {
+        let ack = json!({"Timestamp": "2026-12-06T10:00:00Z"});
+        self.cc_answers(
+            "POST",
+            "/api/v1/hive/telemetry",
+            ResponseTemplate::new(200).set_body_json(ack),
+        )
+        .await;
+    }
+
+    /// The hive's API port (the gateway uses `first_port..first_port + 9`).
+    const fn api_port(&self) -> u16 {
+        self.first_port + 1000
+    }
+
+    /// Bodies of the telemetry CC received.
+    async fn cc_telemetry(&self) -> Vec<Value> {
+        let requests = self.cc.received_requests().await.unwrap();
+        requests
+            .iter()
+            .filter(|request| request.url.path() == "/api/v1/hive/telemetry")
+            .map(|request| request.body_json().unwrap())
+            .collect()
     }
 
     async fn start_gateway(&self) {
@@ -154,7 +180,7 @@ impl World {
                 },
             },
             api: ApiConfig {
-                listen: "127.0.0.1:0".parse().unwrap(),
+                listen: format!("127.0.0.1:{}", self.api_port()).parse().unwrap(),
             },
             retry: RetryConfig {
                 min_delay: Duration::from_millis(50),
@@ -295,6 +321,7 @@ async fn silent_cc_puts_the_hive_into_error_and_it_reconnects() {
     world
         .cc_answers("GET", "/api/v1/client/area", ResponseTemplate::new(500))
         .await;
+    world.cc_takes_telemetry().await;
     world.start_gateway().await;
     let hive = world.start_hive("1");
 
@@ -389,4 +416,117 @@ async fn move_command_flies_the_hive_to_the_destination_and_stops_it() {
     assert!((position.latitude - 48.722).abs() < 1e-9);
     assert!((position.longitude - 38.095).abs() < 1e-9);
     assert_eq!(state.reported_state(), HiveState::Stop);
+}
+
+// ---------- Telemetry (HM-3, HM-7) ----------
+
+#[tokio::test]
+async fn telemetry_goes_to_cc_on_schedule() {
+    let world = World::running(47_060, 15_000).await;
+    let often = Overrides {
+        telemetry_interval: Some(Duration::from_millis(100)),
+        ..Overrides::default()
+    };
+    let hive = world.start_hive_with("1", often);
+    wait_for(&hive, "connection", |hive| {
+        hive.connection == Connection::Connected
+    })
+    .await;
+
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let telemetry = world.cc_telemetry().await;
+    assert!(
+        telemetry.len() >= 8,
+        "only {} telemetry messages",
+        telemetry.len()
+    );
+    assert_eq!(
+        telemetry[0],
+        json!({
+            "HiveID": "1",
+            "Location": {"Latitude": START.latitude, "Longitude": START.longitude},
+            "Speed": 0.0, "Height": 1.0, "State": 1
+        })
+    );
+}
+
+#[tokio::test]
+async fn cc_forgetting_the_hive_makes_it_connect_again() {
+    let world = World::running(47_070, 15_000).await;
+    // The first telemetry is answered 404, as by a restarted CC.
+    Mock::given(method("POST"))
+        .and(path("/api/v1/hive/telemetry"))
+        .respond_with(ResponseTemplate::new(404))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&world.cc)
+        .await;
+    let hive = world.start_hive("1");
+
+    wait_for(&hive, "reconnection", |hive| hive.connections == 2).await;
+
+    // Not an Error: the link was fine, CC simply forgot the hive.
+    assert_eq!(hive.snapshot().connection, Connection::Connected);
+    assert_eq!(world.cc_requests("/api/v1/hive/connect").await, 2);
+}
+
+#[tokio::test]
+async fn local_trigger_sends_telemetry_now() {
+    let world = World::running(47_080, 15_000).await;
+    let hive = world.start_hive("1");
+    wait_for(&hive, "connection", |hive| {
+        hive.connection == Connection::Connected
+    })
+    .await;
+    // The immediate first one; the next scheduled one is 30 s away.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let before = world.cc_telemetry().await.len();
+
+    let response = reqwest::Client::new()
+        .post(format!(
+            "http://127.0.0.1:{}/api/v1/telemetry",
+            world.api_port()
+        ))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["HiveID"],
+        json!("1")
+    );
+    assert_eq!(world.cc_telemetry().await.len(), before + 1);
+}
+
+#[tokio::test]
+async fn get_telemetry_command_also_sends_it_to_cc() {
+    let world = World::running(47_090, 15_000).await;
+    let hive = world.start_hive("1");
+    wait_for(&hive, "connection", |hive| {
+        hive.connection == Connection::Connected
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let before = world.cc_telemetry().await.len();
+
+    let response = reqwest::Client::new()
+        .post(format!(
+            "http://127.0.0.1:{}/api/v1/command",
+            world.first_port
+        ))
+        .json(&json!({"commandType": "GetTelemetry"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+
+    let sent = tokio::time::timeout(Duration::from_secs(5), async {
+        while world.cc_telemetry().await.len() <= before {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(sent.is_ok(), "GetTelemetry did not send telemetry to CC");
 }

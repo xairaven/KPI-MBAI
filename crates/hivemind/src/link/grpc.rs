@@ -150,6 +150,13 @@ impl Caller {
         };
         self.client.ping(request).await.map(drop)
     }
+
+    /// Telemetry, forwarded by the gateway to CC (HM-3).
+    pub async fn send_telemetry(
+        &mut self, telemetry: hive_protocol::hivelink::Telemetry,
+    ) -> Result<(), Status> {
+        self.client.send_telemetry(telemetry).await.map(drop)
+    }
 }
 
 fn client_tls(config: &TlsConfig) -> anyhow::Result<ClientTlsConfig> {

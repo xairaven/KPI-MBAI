@@ -152,6 +152,8 @@ and the PDF variants:
 | Stop | `StopImmediately: true` (what CC sends, and the PDF Stop without payload): stop now. `false`: finish the current leg of the route, then stop |
 | Movement | every `movement.tick` (1 s) the hive flies `speed × dt` (real elapsed time) towards the next route point, never overshooting; Move answers with State 2, arrival switches to State 1 |
 | EW zones | Move plans the shortest route around the zones (visibility graph + A*, 0.1 km margin) and re-plans when zones change; details in [avoidance.md](avoidance.md) |
+| Telemetry | every `TelemetryIntervalMs` (or `overrides.telemetry_interval`), the first one right after connecting so the hive appears on the map at once; intervals below 100 ms are raised to 100 ms. On request: `GetTelemetry` answers with the telemetry **and** sends it to CC (HM-7 "the system sends its current state"); `POST /api/v1/telemetry` sends now and returns what CC accepted (503 while not connected) |
+| CC forgot the hive | telemetry answered 404 → the session ends and the hive connects again (state Connecting, not Error: the link is fine). The lecturer's CC keeps hives in Redis, so a CC restart does **not** cause it; `DELETE /api/v1/client/hive/{id}` does |
 | Start position | `hive.initial_location` from config; if absent, the area center |
 | After reconnect | the hive keeps its current position, takes area, speed, intervals and EW zones from the new answer |
 | In state Error | movement is paused (the hive holds position), `State = 3` |
