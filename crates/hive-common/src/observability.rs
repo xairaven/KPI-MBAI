@@ -83,6 +83,8 @@ impl Drop for Observability {
 /// If the exporters cannot be built, the service still runs with stdout logs
 /// only: observability must not take the service down.
 pub fn init(service: &Service) -> Observability {
+    // Before any HTTP client: the OTLP exporters build their own.
+    crate::crypto::install_provider();
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new(DEFAULT_FILTER));
     let registry = tracing_subscriber::registry()
