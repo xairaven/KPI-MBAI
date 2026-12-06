@@ -1,0 +1,43 @@
+@startuml deployment
+title HiveMind Emulator — Deployment Diagram (AWS + Azure)
+
+skinparam shadowing false
+skinparam defaultFontName Sans
+skinparam dpi 200
+skinparam nodesep 50
+skinparam ranksep 90
+left to right direction
+
+cloud "Azure germanywestcentral (Frankfurt)" {
+  node "Container Apps Environment (Consumption)\nimages: ghcr.io/xairaven/hivemind-emulator:sha-<commit>\nstdout → Log Analytics" as Env {
+    component "hive-1\n(gRPC)" as Hive1
+    component "hive-2\n(gRPC)" as Hive2
+    component "hive-3\n(direct HTTP)\nHTTPS ingress :443" as Hive3
+  }
+}
+
+cloud "AWS eu-north-1 (Stockholm)" {
+  node "EC2 t3.small, Ubuntu 26.04\nDocker Compose, cloud-init, Elastic IP" as EC2 {
+    component "cc-gateway\n:50051 (mTLS)\n:6000-6099 (internal)" as Gateway
+    component "Caddy (Let's Encrypt)\n:80, :443" as Caddy
+    component "Communication Control\n:8080 (internal)" as CC
+    component "map-client" as Map
+    database "Redis\n(internal)" as Redis
+  }
+}
+
+actor "Operator" as Operator
+
+Hive1 --> Gateway : HiveLink gRPC\n+ mutual TLS
+Hive2 --> Gateway : HiveLink gRPC\n+ mutual TLS
+Hive3 --> Caddy : HTTPS: connect,\ntelemetry, ping
+Hive3 <-- CC : HTTPS: POST /api/v1/command
+
+Gateway --> CC : connect, telemetry, ping
+Gateway <-- CC : POST /api/v1/command\n(port per hive)
+Caddy --> CC : /api/*
+Caddy --> Map
+CC --> Redis
+
+Caddy <-- Operator : HTTPS: map, client API
+@enduml
