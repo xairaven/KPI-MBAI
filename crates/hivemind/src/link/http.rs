@@ -27,8 +27,10 @@ pub struct Direct {
 }
 
 impl Direct {
-    /// `port` is the port the hive's API actually listens on: CC calls it.
+    /// `port` is the port the hive's API actually listens on: CC calls it,
+    /// unless the config names another one (`callback_port`).
     pub fn new(config: &CcConfig, port: u16) -> anyhow::Result<Self> {
+        let port = config.callback_port.unwrap_or(port);
         Ok(Self {
             client: CcClient::new(config.url.clone(), config.request_timeout)?,
             scheme: config.callback_scheme.clone(),

@@ -42,3 +42,17 @@ variable "certs_dir" {
   type        = string
   default     = "../../certs"
 }
+
+variable "azure_subscription_id" {
+  description = "Azure subscription (az account show --query id -o tsv)."
+  type        = string
+}
+
+variable "azure_location" {
+  description = <<-EOT
+    Allowed by the Azure for Students policy and offers Container Apps
+    (denmarkeast does not).
+  EOT
+  type        = string
+  default     = "germanywestcentral"
+}

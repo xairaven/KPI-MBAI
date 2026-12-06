@@ -24,3 +24,8 @@ output "ssh" {
 output "admin_cidr" {
   value = local.admin_cidr
 }
+
+output "hive_3_url" {
+  description = "Hive 3 (direct HTTP mode) behind the Container Apps ingress."
+  value       = "https://${local.hive3_fqdn}"
+}

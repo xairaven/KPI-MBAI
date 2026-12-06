@@ -105,11 +105,14 @@ pub struct TlsConfig {
 pub struct CcConfig {
     /// Base URL of CC, e.g. `http://cc:8080`.
     pub url: Url,
-    /// Scheme and host CC uses to call the hive back (`HiveSchema`, `HiveIP`);
-    /// the port is [`ApiConfig::listen`]'s.
+    /// Scheme, host and port CC uses to call the hive back (`HiveSchema`,
+    /// `HiveIP`, `HivePort`). The port defaults to the one the API listens on;
+    /// behind a proxy or a cloud ingress it is the public one (e.g. 443).
     #[serde(default = "default_callback_scheme")]
     pub callback_scheme: String,
     pub callback_host: String,
+    #[serde(default)]
+    pub callback_port: Option<u16>,
     #[serde(default = "default_request_timeout", with = "humantime_serde")]
     pub request_timeout: Duration,
 }

@@ -32,6 +32,8 @@ const START: Coordinates = Coordinates {
 
 struct World {
     cc: MockServer,
+    /// The port the hive tells CC, if not its own (behind an ingress).
+    callback_port: Option<u16>,
     shutdown: CancellationToken,
 }
 
@@ -45,6 +47,7 @@ impl World {
     async fn new() -> Self {
         Self {
             cc: MockServer::start().await,
+            callback_port: None,
             shutdown: CancellationToken::new(),
         }
     }
@@ -100,6 +103,7 @@ impl World {
                     url: self.cc.uri().parse().unwrap(),
                     callback_scheme: "http".into(),
                     callback_host: "hive-1".into(),
+                    callback_port: self.callback_port,
                     request_timeout: Duration::from_secs(2),
                 },
             },
@@ -306,4 +310,13 @@ async fn telemetry_goes_directly_to_cc() {
     .expect("no telemetry");
 
     assert_eq!((&sent["HiveID"], &sent["State"]), (&json!("1"), &json!(1)));
+}
+
+#[tokio::test]
+async fn behind_an_ingress_the_hive_gives_cc_the_public_port() {
+    let mut world = World::new().await;
+    world.callback_port = Some(443);
+    connected_hive(&world).await;
+
+    assert_eq!(world.connect_requests().await[0]["HivePort"], json!(443));
 }
