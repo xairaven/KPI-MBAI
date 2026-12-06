@@ -42,6 +42,10 @@ max_delay = "30s"
 [movement]
 tick = "1s"
 
+# EW zone avoidance: the hive flies around zones, keeping this distance.
+[avoidance]
+margin_km = 0.1
+
 # Replace values sent by CC (all optional).
 [overrides]
 # CC sends 30 s; shorter is handier for demos.

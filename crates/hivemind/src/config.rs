@@ -33,6 +33,8 @@ pub struct Config {
     #[serde(default)]
     pub movement: MovementConfig,
     #[serde(default)]
+    pub avoidance: AvoidanceConfig,
+    #[serde(default)]
     pub overrides: Overrides,
 }
 
@@ -145,6 +147,27 @@ impl Default for MovementConfig {
 
 const fn default_tick() -> Duration {
     Duration::from_secs(1)
+}
+
+/// EW zone avoidance.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AvoidanceConfig {
+    /// Extra distance kept from every zone, km.
+    #[serde(default = "default_margin_km")]
+    pub margin_km: f64,
+}
+
+impl Default for AvoidanceConfig {
+    fn default() -> Self {
+        Self {
+            margin_km: default_margin_km(),
+        }
+    }
+}
+
+const fn default_margin_km() -> f64 {
+    0.1
 }
 
 /// Values that replace the ones from CC, e.g. a short telemetry interval

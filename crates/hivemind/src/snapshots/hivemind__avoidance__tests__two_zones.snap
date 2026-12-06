@@ -1,0 +1,17 @@
+---
+source: crates/hivemind/src/avoidance.rs
+expression: "snapshot(west, &route(west, east, &two).unwrap())"
+---
+length_km: 6.579
+goal_moved: false
+waypoints:
+  - - 48.68787
+    - 38.0495
+  - - 48.6871
+    - 38.05535
+  - - 48.6871
+    - 38.07715
+  - - 48.68787
+    - 38.08299
+  - - 48.69718
+    - 38.10712

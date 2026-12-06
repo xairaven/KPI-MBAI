@@ -18,8 +18,8 @@ use hive_common::shutdown::CancellationToken;
 use hive_protocol::cc::HiveState;
 use hivemind::{
     config::{
-        ApiConfig, Config, Coordinates, GatewayConfig, HiveConfig, LinkConfig,
-        MovementConfig, Overrides, RetryConfig, TlsConfig,
+        ApiConfig, AvoidanceConfig, Config, Coordinates, GatewayConfig, HiveConfig,
+        LinkConfig, MovementConfig, Overrides, RetryConfig, TlsConfig,
     },
     state::{Connection, Hive, SharedHive},
 };
@@ -163,6 +163,7 @@ impl World {
             movement: MovementConfig {
                 tick: Duration::from_millis(50),
             },
+            avoidance: AvoidanceConfig::default(),
             overrides,
         };
         let hive = SharedHive::new(Hive::new(id.into(), Some(START.into())));

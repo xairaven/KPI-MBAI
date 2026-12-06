@@ -1,8 +1,6 @@
 //! Commands from Communication Control, whichever way they came (the gRPC
 //! stream or `POST /api/v1/command`).
 
-use std::collections::VecDeque;
-
 use hive_protocol::{
     cc::{Command, CommandKind, Telemetry},
     convert,
@@ -10,17 +8,20 @@ use hive_protocol::{
 use tracing::{info, warn};
 
 use crate::{
-    geo::{self, Geo as _},
-    state::{Hive, Motion, SharedHive},
+    avoidance::PlanError,
+    geo,
+    state::{Hive, SharedHive},
 };
 
 /// Why a command was not executed.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum CommandError {
     #[error("the hive has no position yet")]
-    NoPosition,
+    PositionUnknown,
     #[error("the hive has no operational area yet (never connected)")]
-    NoArea,
+    NotConnected,
+    #[error(transparent)]
+    Route(#[from] PlanError),
 }
 
 /// Executes a command and answers with the hive's telemetry after it (HM-7;
@@ -29,7 +30,7 @@ pub fn handle(command: &Command, hive: &SharedHive) -> Result<Telemetry, Command
     let name = convert::command_name(&command.kind);
     let result = hive.update(|hive| {
         apply(hive, &command.kind)?;
-        hive.telemetry().ok_or(CommandError::NoPosition)
+        hive.telemetry().ok_or(CommandError::PositionUnknown)
     });
     match &result {
         Ok(telemetry) => {
@@ -43,53 +44,73 @@ pub fn handle(command: &Command, hive: &SharedHive) -> Result<Telemetry, Command
 /// What each command does to the hive.
 fn apply(hive: &mut Hive, kind: &CommandKind) -> Result<(), CommandError> {
     match kind {
-        // HM-5: fly to the destination with the given speed; state Move.
+        // HM-5: fly to the destination with the given speed around the EW
+        // zones; state Move.
         CommandKind::Move {
             destination,
             height,
         } => {
-            let area = hive.area.ok_or(CommandError::NoArea)?;
-            let position = hive.position.ok_or(CommandError::NoPosition)?;
+            let area = hive.area.ok_or(CommandError::NotConnected)?;
+            hive.position.ok_or(CommandError::PositionUnknown)?;
             // The hive never leaves its area: a destination outside is moved
             // to the border, in the same direction from the center.
             let target =
                 geo::clamp_to_circle(*destination, area.initial_location, area.radius_km);
             if target != *destination {
-                warn!(
-                    requested = ?destination,
-                    ?target,
-                    "destination outside the operational area, clamped to its border"
-                );
+                warn!(requested = ?destination, ?target, "destination outside the area, clamped to its border");
             }
             if let Some(height) = height {
                 hive.height = *height;
             }
-            hive.route = VecDeque::from([target]);
-            hive.motion = if position.distance_km(target) > 0.0 {
-                Motion::Move
-            } else {
-                Motion::Stop
-            };
+            hive.destination = Some(target);
+            match hive.replan() {
+                Ok(true) => {
+                    warn!(?target, "destination inside an EW zone, moved out of it");
+                },
+                Ok(false) => {},
+                Err(error) => {
+                    hive.stop();
+                    return Err(error.into());
+                },
+            }
+            info!(waypoints = hive.route.len(), "route planned");
         },
         // HM-6: stop; state Stop. "Not immediately" finishes the current leg.
         CommandKind::Stop { immediately } => {
             if *immediately || hive.route.is_empty() {
-                hive.route.clear();
-                hive.motion = Motion::Stop;
+                hive.stop();
             } else {
                 hive.route.truncate(1);
+                hive.destination = hive.route.front().copied();
             }
         },
         // HM-7: nothing changes, the telemetry is the answer.
         CommandKind::GetTelemetry => {},
         CommandKind::SetInterference(zone) => {
             hive.zones.insert(zone.id, zone.clone());
+            reroute(hive);
         },
         CommandKind::DeleteInterference { id } => {
             hive.zones.remove(id);
+            reroute(hive);
         },
     }
     Ok(())
+}
+
+/// The zone command itself always succeeds; the flight goes around the new
+/// zones (or through the freed space), or stops if no way is left.
+fn reroute(hive: &mut Hive) {
+    match hive.zones_changed() {
+        Ok(()) if hive.destination.is_some() => {
+            info!(
+                waypoints = hive.route.len(),
+                "route re-planned around the EW zones"
+            );
+        },
+        Ok(()) => {},
+        Err(error) => warn!(%error, "the EW zones close the way, the hive stopped"),
+    }
 }
 
 #[cfg(test)]
@@ -99,8 +120,13 @@ mod tests {
     use hive_protocol::cc::{HiveState, Interference, Location, OperationalArea};
     use uuid::Uuid;
 
+    use std::collections::VecDeque;
+
     use super::*;
-    use crate::state::Progress;
+    use crate::{
+        geo::Geo as _,
+        state::{Motion, Progress},
+    };
 
     const CENTER: Location = Location {
         latitude: 48.69719,
@@ -117,7 +143,7 @@ mod tests {
             telemetry_interval_ms: 30_000,
             ping_interval_ms: 15_000,
         };
-        hive.connected(area, Vec::new(), None);
+        hive.connected(area, Vec::new(), None).unwrap();
         hive
     }
 
@@ -181,7 +207,7 @@ mod tests {
             },
         );
 
-        assert_eq!(result.unwrap_err(), CommandError::NoArea);
+        assert_eq!(result.unwrap_err(), CommandError::NotConnected);
     }
 
     #[test]
@@ -270,5 +296,84 @@ mod tests {
         hive.advance(Duration::from_secs(60));
 
         assert_eq!(hive.position, Some(CENTER));
+    }
+
+    fn ew_zone(id: u128, location: Location, radius_km: f64) -> Interference {
+        Interference {
+            id: Uuid::from_u128(id),
+            radius_km,
+            location,
+            created_at: jiff::Timestamp::UNIX_EPOCH,
+        }
+    }
+
+    #[test]
+    fn move_goes_around_a_zone_on_the_way() {
+        let mut hive = connected_hive();
+        let zone = ew_zone(1, CENTER.offset(90.0, 1.5), 0.5);
+        hive.zones.insert(zone.id, zone);
+        let destination = CENTER.offset(90.0, 3.0);
+
+        let (hive, _) = handled(
+            hive,
+            CommandKind::Move {
+                destination,
+                height: None,
+            },
+        );
+
+        assert!(hive.route.len() > 1, "expected a detour: {:?}", hive.route);
+        assert_eq!(hive.route.back(), Some(&destination));
+    }
+
+    #[test]
+    fn zone_appearing_in_flight_reroutes_the_hive() {
+        let destination = CENTER.offset(90.0, 3.0);
+        let (hive, _) = handled(
+            connected_hive(),
+            CommandKind::Move {
+                destination,
+                height: None,
+            },
+        );
+        assert_eq!(hive.route.len(), 1);
+
+        let zone = ew_zone(1, CENTER.offset(90.0, 1.5), 0.5);
+        let (hive, result) = handled(hive, CommandKind::SetInterference(zone.clone()));
+
+        assert_eq!(result.unwrap().state, HiveState::Move);
+        assert!(hive.route.len() > 1);
+        // The zone is gone again: straight on.
+        let (hive, _) = handled(hive, CommandKind::DeleteInterference { id: zone.id });
+        assert_eq!(hive.route, [destination]);
+    }
+
+    #[test]
+    fn zones_closing_the_way_stop_the_hive() {
+        let destination = CENTER.offset(90.0, 2.5);
+        let (mut hive, _) = handled(
+            connected_hive(),
+            CommandKind::Move {
+                destination,
+                height: None,
+            },
+        );
+
+        // A closed ring of zones around the destination: it is free, but out
+        // of reach. The last zone closes the ring.
+        for i in 0..7_u8 {
+            let zone = ew_zone(
+                u128::from(i),
+                destination.offset(f64::from(i) * 45.0, 1.2),
+                0.6,
+            );
+            hive.zones.insert(zone.id, zone);
+        }
+        let last = ew_zone(7, destination.offset(315.0, 1.2), 0.6);
+        let (hive, result) = handled(hive, CommandKind::SetInterference(last));
+
+        // The zone command itself succeeds; the hive stops where it is.
+        assert_eq!(result.unwrap().state, HiveState::Stop);
+        assert_eq!((hive.motion, hive.destination), (Motion::Stop, None));
     }
 }

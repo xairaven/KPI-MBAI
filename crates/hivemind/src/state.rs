@@ -13,7 +13,10 @@ use hive_protocol::cc::{HiveState, Interference, Location, OperationalArea, Tele
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::movement;
+use crate::{
+    avoidance::{self, PlanError},
+    movement,
+};
 
 /// Connection to Communication Control (see `docs/diagrams/png/hive-state.png`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -40,8 +43,13 @@ pub struct Hive {
     pub motion: Motion,
     /// `None` until the first connection when the config has no start point.
     pub position: Option<Location>,
-    /// Points still to fly through; the last one is the destination.
+    /// Where the hive flies to (after a Move), `None` when it has nowhere to go.
+    pub destination: Option<Location>,
+    /// Points still to fly through, around the EW zones; the last one is the
+    /// destination.
     pub route: VecDeque<Location>,
+    /// Tuning of the EW zone avoidance.
+    pub avoidance: avoidance::Settings,
     pub height: f64,
     /// Kilometers per hour, as CC sends it (`InitialSpeed_KM`).
     pub speed: f64,
@@ -62,7 +70,9 @@ impl Hive {
             connection: Connection::Connecting,
             motion: Motion::Stop,
             position: start,
+            destination: None,
             route: VecDeque::new(),
+            avoidance: avoidance::Settings::DEFAULT,
             height: 0.0,
             speed: 0.0,
             area: None,
@@ -78,7 +88,7 @@ impl Hive {
     pub fn connected(
         &mut self, area: OperationalArea, zones: Vec<Interference>,
         speed_override: Option<f64>,
-    ) {
+    ) -> Result<(), PlanError> {
         if self.connections == 0 {
             self.position.get_or_insert(area.initial_location);
             self.height = area.initial_height;
@@ -89,6 +99,48 @@ impl Hive {
         self.connection = Connection::Connected;
         self.failed_pings = 0;
         self.connections += 1;
+        // The zones may have changed while the hive was away.
+        self.zones_changed()
+    }
+
+    /// Plans the route to the destination around the EW zones (HM-5).
+    /// Returns whether the destination was moved out of a zone.
+    pub fn replan(&mut self) -> Result<bool, PlanError> {
+        let (Some(position), Some(area), Some(destination)) =
+            (self.position, self.area, self.destination)
+        else {
+            return Ok(false);
+        };
+        let plan = avoidance::plan(
+            position,
+            destination,
+            self.zones.values(),
+            &area,
+            self.avoidance,
+        )?;
+        self.route = plan.waypoints.into();
+        self.motion = if self.route.back() == Some(&position) || self.route.is_empty() {
+            Motion::Stop
+        } else {
+            Motion::Move
+        };
+        Ok(plan.goal_moved)
+    }
+
+    /// The EW zones changed: fly on around the new ones, or stop where the
+    /// hive is if no way is left.
+    pub fn zones_changed(&mut self) -> Result<(), PlanError> {
+        if self.destination.is_none() {
+            return Ok(());
+        }
+        self.replan().map(drop).inspect_err(|_| self.stop())
+    }
+
+    /// HM-6: stop where the hive is.
+    pub fn stop(&mut self) {
+        self.route.clear();
+        self.destination = None;
+        self.motion = Motion::Stop;
     }
 
     /// The state CC sees (HM-3): Error wins over the motion.
@@ -118,6 +170,7 @@ impl Hive {
         self.route.pop_front();
         if self.route.is_empty() {
             self.motion = Motion::Stop;
+            self.destination = None;
             Some(Progress::Arrived(target))
         } else {
             Some(Progress::WaypointPassed(target))
@@ -198,7 +251,7 @@ mod tests {
         let mut hive = Hive::new("1".into(), None);
         assert_eq!(hive.telemetry(), None);
 
-        hive.connected(area(), Vec::new(), None);
+        hive.connected(area(), Vec::new(), None).unwrap();
 
         let telemetry = hive.telemetry().unwrap();
         assert_eq!(telemetry.location, area().initial_location);
@@ -212,7 +265,7 @@ mod tests {
             longitude: 38.09,
         };
         let mut hive = Hive::new("1".into(), Some(start));
-        hive.connected(area(), Vec::new(), None);
+        hive.connected(area(), Vec::new(), None).unwrap();
         let moved = Location {
             latitude: 48.7,
             longitude: 38.1,
@@ -220,7 +273,7 @@ mod tests {
         hive.position = Some(moved);
         hive.connection = Connection::Error;
 
-        hive.connected(area(), Vec::new(), Some(20.0));
+        hive.connected(area(), Vec::new(), Some(20.0)).unwrap();
 
         assert_eq!(hive.position, Some(moved));
         assert!((hive.speed - 20.0).abs() < f64::EPSILON);
@@ -230,7 +283,7 @@ mod tests {
     #[test]
     fn error_is_reported_even_while_moving() {
         let mut hive = Hive::new("1".into(), None);
-        hive.connected(area(), Vec::new(), None);
+        hive.connected(area(), Vec::new(), None).unwrap();
         hive.motion = Motion::Move;
         assert_eq!(hive.reported_state(), HiveState::Move);
 

@@ -4,6 +4,7 @@
 //! A library plus a thin `main`, so tests can run the real hive in-process.
 
 mod api;
+mod avoidance;
 mod commands;
 pub mod config;
 mod geo;
@@ -45,6 +46,7 @@ pub async fn run_with(
         LinkConfig::Grpc { gateway } => Link::Grpc(Box::new(Gateway::new(gateway)?)),
         LinkConfig::Http { cc } => Link::Http(Direct::new(cc, port)?),
     };
+    hive.update(|hive| hive.avoidance.margin_km = config.avoidance.margin_km);
     let accept_commands = matches!(link, Link::Http(_));
     info!(api = %listener.local_addr()?, transport = if accept_commands { "http" } else { "grpc" }, "hive started");
 

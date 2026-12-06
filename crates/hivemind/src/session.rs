@@ -106,7 +106,11 @@ async fn serve(connected: Connected, config: &Config, hive: &SharedHive) -> End 
         .overrides
         .ping_interval
         .unwrap_or_else(|| Duration::from_millis(u64::from(area.ping_interval_ms)));
-    hive.update(|hive| hive.connected(area, zones, config.overrides.speed));
+    if let Err(error) =
+        hive.update(|hive| hive.connected(area, zones, config.overrides.speed))
+    {
+        warn!(%error, "the EW zones close the way, the hive stopped");
+    }
     info!(?ping_interval, "initial state stored");
 
     match stream {

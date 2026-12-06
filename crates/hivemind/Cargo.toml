@@ -35,6 +35,7 @@ uuid = { workspace = true }
 cc-gateway = { workspace = true }
 figment = { workspace = true, features = ["test"] }
 hive-certs = { workspace = true }
+insta = { workspace = true }
 proptest = { workspace = true }
 reqwest = { workspace = true }
 tempfile = { workspace = true }
