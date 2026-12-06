@@ -34,6 +34,7 @@ pub struct CcClient {
 
 impl CcClient {
     pub fn new(mut base: Url, timeout: Duration) -> Result<Self, reqwest::Error> {
+        install_crypto_provider();
         if !base.path().ends_with('/') {
             base.set_path(&format!("{}/", base.path()));
         }
@@ -84,6 +85,16 @@ impl CcClient {
             .join(path)
             .map_err(|error| CcError::BadResponse(error.to_string()))
     }
+}
+
+/// rustls needs one process-wide crypto provider for HTTPS: ring, the one
+/// tonic uses too. Installing it twice is harmless (the second call fails).
+#[expect(
+    deprecated,
+    reason = "ring lacks post-quantum key exchange; tonic's TLS here uses ring as well"
+)]
+fn install_crypto_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
 fn check_status(response: Response) -> Result<Response, CcError> {

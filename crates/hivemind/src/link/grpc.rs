@@ -160,13 +160,42 @@ impl Caller {
 }
 
 fn client_tls(config: &TlsConfig) -> anyhow::Result<ClientTlsConfig> {
-    let read = |path: &str| fs::read(path).with_context(|| format!("cannot read {path}"));
     let tls = ClientTlsConfig::new()
-        .ca_certificate(Certificate::from_pem(read(&config.ca)?))
-        .identity(Identity::from_pem(read(&config.cert)?, read(&config.key)?));
+        .ca_certificate(Certificate::from_pem(pem(&config.ca)?))
+        .identity(Identity::from_pem(pem(&config.cert)?, pem(&config.key)?));
     // Verify the certificate against this name instead of the URL's host.
     Ok(match &config.domain {
         Some(domain) => tls.domain_name(domain),
         None => tls,
     })
+}
+
+/// The PEM itself, or the content of the file it names.
+fn pem(value: &str) -> anyhow::Result<Vec<u8>> {
+    if value.trim_start().starts_with("-----BEGIN") {
+        Ok(value.as_bytes().to_vec())
+    } else {
+        fs::read(value).with_context(|| format!("cannot read {value}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pem;
+
+    #[test]
+    fn pem_is_taken_inline_or_from_a_file() {
+        let text = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+        let dir =
+            std::env::temp_dir().join(format!("hivemind-pem-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("ca.pem");
+        std::fs::write(&file, text).unwrap();
+
+        assert_eq!(pem(text).unwrap(), text.as_bytes());
+        assert_eq!(pem(file.to_str().unwrap()).unwrap(), text.as_bytes());
+        assert!(pem("/no/such/file.pem").is_err());
+
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -24,11 +24,19 @@ resource "azurerm_container_app_environment" "hives" {
   name                       = "hivemind"
   resource_group_name        = azurerm_resource_group.hives.name
   location                   = azurerm_resource_group.hives.location
+  logs_destination           = "log-analytics"
   log_analytics_workspace_id = azurerm_log_analytics_workspace.hives.id
+
+  # The serverless profile, billed per second of use. Azure adds it to every
+  # environment; declared here so the plan matches what exists.
+  workload_profile {
+    name                  = "Consumption"
+    workload_profile_type = "Consumption"
+  }
 }
 
 locals {
-  image = "ghcr.io/${var.image_owner}/hivemind-emulator:${var.image_tag}"
+  image = "ghcr.io/${var.image_owner}/hivemind-emulator:${var.hive_image_tag}"
 
   # Hives through the gateway, with their start points.
   grpc_hives = {
@@ -53,9 +61,12 @@ resource "azurerm_container_app" "grpc_hive" {
   resource_group_name          = azurerm_resource_group.hives.name
   container_app_environment_id = azurerm_container_app_environment.hives.id
   revision_mode                = "Single"
+  workload_profile_name        = "Consumption"
 
-  # The certificates as secrets, mounted as files in /certs (the file name is
-  # the secret name). Secret names allow lowercase letters, digits and "-".
+  # The certificates as secrets, handed to the hive as environment variables
+  # holding the PEM itself (the hive accepts a path or the PEM). Secret
+  # volumes would be neater, but the Consumption profile does not support them.
+  # Secret names allow lowercase letters, digits and "-".
   secret {
     name  = "ca-pem"
     value = file("${var.certs_dir}/ca.pem")
@@ -74,21 +85,11 @@ resource "azurerm_container_app" "grpc_hive" {
     min_replicas = 1
     max_replicas = 1
 
-    volume {
-      name         = "certs"
-      storage_type = "Secret"
-    }
-
     container {
       name   = "hivemind"
       image  = local.image
       cpu    = 0.25
       memory = "0.5Gi"
-
-      volume_mounts {
-        name = "certs"
-        path = "/certs"
-      }
 
       dynamic "env" {
         for_each = merge(local.common_env, {
@@ -99,13 +100,23 @@ resource "azurerm_container_app" "grpc_hive" {
           HIVEMIND_LINK__GATEWAY__URL                = "https://${local.server_ip}:50051"
           # The URL holds an IP; the gateway's certificate says "cc-gateway".
           HIVEMIND_LINK__GATEWAY__TLS__DOMAIN = "cc-gateway"
-          HIVEMIND_LINK__GATEWAY__TLS__CA     = "/certs/ca-pem"
-          HIVEMIND_LINK__GATEWAY__TLS__CERT   = "/certs/hive-pem"
-          HIVEMIND_LINK__GATEWAY__TLS__KEY    = "/certs/hive-key"
         })
         content {
           name  = env.key
           value = env.value
+        }
+      }
+
+      # The PEM from the secrets.
+      dynamic "env" {
+        for_each = {
+          HIVEMIND_LINK__GATEWAY__TLS__CA   = "ca-pem"
+          HIVEMIND_LINK__GATEWAY__TLS__CERT = "hive-pem"
+          HIVEMIND_LINK__GATEWAY__TLS__KEY  = "hive-key"
+        }
+        content {
+          name        = env.key
+          secret_name = env.value
         }
       }
     }
@@ -121,6 +132,7 @@ resource "azurerm_container_app" "http_hive" {
   resource_group_name          = azurerm_resource_group.hives.name
   container_app_environment_id = azurerm_container_app_environment.hives.id
   revision_mode                = "Single"
+  workload_profile_name        = "Consumption"
 
   # HTTPS on 443 with a certificate managed by Azure, forwarded to the hive's
   # API on 5149. CC calls POST /api/v1/command here.

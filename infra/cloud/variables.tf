@@ -32,7 +32,19 @@ variable "image_owner" {
 }
 
 variable "image_tag" {
-  description = "Tag of our images: latest, or sha-<commit> to pin a build."
+  description = <<-EOT
+    Tag of the cc-gateway image on the server: latest, or sha-<commit>.
+    Changing it re-creates the server (cloud-init runs once).
+  EOT
+  type        = string
+  default     = "latest"
+}
+
+variable "hive_image_tag" {
+  description = <<-EOT
+    Tag of the hive image in Container Apps, best sha-<commit>: a new tag
+    makes a new revision, while "latest" is not pulled again by itself.
+  EOT
   type        = string
   default     = "latest"
 }

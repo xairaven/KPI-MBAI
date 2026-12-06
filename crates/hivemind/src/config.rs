@@ -84,7 +84,9 @@ pub struct GatewayConfig {
     pub tls: TlsConfig,
 }
 
-/// PEM files for mutual TLS.
+/// PEM for mutual TLS. Each of `ca`, `cert`, `key` is either a file path or
+/// the PEM itself (starting with `-----BEGIN`), e.g. from an environment
+/// variable filled from a cloud secret.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TlsConfig {
