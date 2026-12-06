@@ -63,12 +63,11 @@ impl World {
         fs::write(certs.path().join("hive-1.pem"), hive.cert).unwrap();
         fs::write(certs.path().join("hive-1.key"), hive.key).unwrap();
 
-        // A free port for the gateway, released until the gateway starts.
-        let gateway = TcpListener::bind("127.0.0.1:0")
-            .await
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        // A fixed port for the gateway, so a test can start it later. Below
+        // 32768: ports above are handed out by the kernel for outgoing
+        // connections and could be taken by another test meanwhile.
+        let gateway: SocketAddr =
+            format!("127.0.0.1:{}", first_port + 500).parse().unwrap();
 
         let cc = MockServer::start().await;
         Self {
@@ -103,7 +102,8 @@ impl World {
         .await;
     }
 
-    /// The hive's API port (the gateway uses `first_port..first_port + 9`).
+    /// The hive's API port (the gateway's callback ports are
+    /// `first_port..first_port + 9`, the gateway itself `first_port + 500`).
     const fn api_port(&self) -> u16 {
         self.first_port + 1000
     }
@@ -160,9 +160,27 @@ impl World {
     }
 
     fn start_hive_with(&self, id: &str, overrides: Overrides) -> SharedHive {
+        self.start(self.hive_config(id, overrides))
+    }
+
+    fn start(&self, config: Config) -> SharedHive {
+        let id = config.hive.id.clone();
+        let hive = SharedHive::new(Hive::new(id, Some(START.into())));
+        let (state, shutdown) = (hive.clone(), self.shutdown.clone());
+        tokio::spawn(async move {
+            // Otherwise a hive that cannot start (e.g. its port is taken)
+            // only shows up as a timeout.
+            if let Err(error) = hivemind::run_with(config, state, shutdown).await {
+                eprintln!("hive stopped: {error:#}");
+            }
+        });
+        hive
+    }
+
+    fn hive_config(&self, id: &str, overrides: Overrides) -> Config {
         let file =
             |name: &str| self.certs.path().join(name).to_string_lossy().into_owned();
-        let config = Config {
+        Config {
             hive: HiveConfig {
                 id: id.into(),
                 initial_location: Some(START),
@@ -176,6 +194,7 @@ impl World {
                         ca: file("ca.pem"),
                         cert: file("hive-1.pem"),
                         key: file("hive-1.key"),
+                        domain: None,
                     },
                 },
             },
@@ -191,14 +210,7 @@ impl World {
             },
             avoidance: AvoidanceConfig::default(),
             overrides,
-        };
-        let hive = SharedHive::new(Hive::new(id.into(), Some(START.into())));
-        tokio::spawn(hivemind::run_with(
-            config,
-            hive.clone(),
-            self.shutdown.clone(),
-        ));
-        hive
+        }
     }
 
     async fn cc_accepts_connections(&self, ping_interval_ms: u32) {
@@ -256,7 +268,7 @@ async fn wait_for(
 
 #[tokio::test]
 async fn hive_keeps_trying_until_the_gateway_appears() {
-    let world = World::new(47_000).await;
+    let world = World::new(27_000).await;
     world.cc_accepts_connections(15_000).await;
     let hive = world.start_hive("1");
 
@@ -281,7 +293,7 @@ async fn hive_keeps_trying_until_the_gateway_appears() {
 #[tokio::test]
 async fn hive_stays_connected_while_pings_go_both_ways() {
     // Both sides ping every 50 ms.
-    let world = World::running(47_010, 50).await;
+    let world = World::running(27_010, 50).await;
     let hive = world.start_hive("1");
     wait_for(&hive, "connection", |hive| {
         hive.connection == Connection::Connected
@@ -301,7 +313,7 @@ async fn hive_stays_connected_while_pings_go_both_ways() {
 
 #[tokio::test]
 async fn silent_cc_puts_the_hive_into_error_and_it_reconnects() {
-    let world = World::new(47_020).await;
+    let world = World::new(27_020).await;
     // CC accepts the first connection only, and never answers pings.
     let body = json!({
         "ConnectResult": true,
@@ -337,7 +349,7 @@ async fn silent_cc_puts_the_hive_into_error_and_it_reconnects() {
 
 #[tokio::test]
 async fn command_from_cc_is_answered_with_the_hives_telemetry() {
-    let world = World::running(47_030, 15_000).await;
+    let world = World::running(27_030, 15_000).await;
     let hive = world.start_hive("1");
     wait_for(&hive, "connection", |hive| {
         hive.connection == Connection::Connected
@@ -367,7 +379,7 @@ async fn command_from_cc_is_answered_with_the_hives_telemetry() {
 
 #[tokio::test]
 async fn hive_with_a_foreign_certificate_is_never_registered() {
-    let world = World::running(47_040, 15_000).await;
+    let world = World::running(27_040, 15_000).await;
     // Hive "2" presents the certificate of hive "1".
     let hive = world.start_hive("2");
 
@@ -379,7 +391,7 @@ async fn hive_with_a_foreign_certificate_is_never_registered() {
 
 #[tokio::test]
 async fn move_command_flies_the_hive_to_the_destination_and_stops_it() {
-    let world = World::running(47_050, 15_000).await;
+    let world = World::running(27_050, 15_000).await;
     // 3600 km/h = 1 km/s, so the test does not wait for minutes.
     let fast = Overrides {
         speed: Some(3600.0),
@@ -422,7 +434,7 @@ async fn move_command_flies_the_hive_to_the_destination_and_stops_it() {
 
 #[tokio::test]
 async fn telemetry_goes_to_cc_on_schedule() {
-    let world = World::running(47_060, 15_000).await;
+    let world = World::running(27_060, 15_000).await;
     let often = Overrides {
         telemetry_interval: Some(Duration::from_millis(100)),
         ..Overrides::default()
@@ -453,7 +465,7 @@ async fn telemetry_goes_to_cc_on_schedule() {
 
 #[tokio::test]
 async fn cc_forgetting_the_hive_makes_it_connect_again() {
-    let world = World::running(47_070, 15_000).await;
+    let world = World::running(27_070, 15_000).await;
     // The first telemetry is answered 404, as by a restarted CC.
     Mock::given(method("POST"))
         .and(path("/api/v1/hive/telemetry"))
@@ -473,7 +485,7 @@ async fn cc_forgetting_the_hive_makes_it_connect_again() {
 
 #[tokio::test]
 async fn local_trigger_sends_telemetry_now() {
-    let world = World::running(47_080, 15_000).await;
+    let world = World::running(27_080, 15_000).await;
     let hive = world.start_hive("1");
     wait_for(&hive, "connection", |hive| {
         hive.connection == Connection::Connected
@@ -502,7 +514,7 @@ async fn local_trigger_sends_telemetry_now() {
 
 #[tokio::test]
 async fn get_telemetry_command_also_sends_it_to_cc() {
-    let world = World::running(47_090, 15_000).await;
+    let world = World::running(27_090, 15_000).await;
     let hive = world.start_hive("1");
     wait_for(&hive, "connection", |hive| {
         hive.connection == Connection::Connected
@@ -529,4 +541,43 @@ async fn get_telemetry_command_also_sends_it_to_cc() {
     })
     .await;
     assert!(sent.is_ok(), "GetTelemetry did not send telemetry to CC");
+}
+
+/// A hive config that dials the gateway by IP, checking its certificate
+/// against `domain` (if any).
+fn by_ip(world: &World, domain: Option<&str>) -> Config {
+    let mut config = world.hive_config("1", Overrides::default());
+    if let LinkConfig::Grpc { gateway } = &mut config.link {
+        gateway.url = format!("https://127.0.0.1:{}", world.gateway.port())
+            .parse()
+            .unwrap();
+        gateway.tls.domain = domain.map(str::to_owned);
+    }
+    config
+}
+
+#[tokio::test]
+async fn hive_reaches_the_gateway_by_ip_with_the_certificate_name_given() {
+    // The gateway's certificate names "localhost", not "127.0.0.1": as in the
+    // cloud, where hives dial the server's IP and the certificate says "cc-gateway".
+    let world = World::running(27_100, 15_000).await;
+
+    let hive = world.start(by_ip(&world, Some("localhost")));
+
+    wait_for(&hive, "connection", |hive| {
+        hive.connection == Connection::Connected
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn hive_refuses_a_gateway_whose_certificate_does_not_match() {
+    let world = World::running(27_110, 15_000).await;
+
+    // No name given: the certificate (for "localhost") does not match the IP.
+    let hive = world.start(by_ip(&world, None));
+
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(hive.snapshot().connection, Connection::Connecting);
+    assert_eq!(world.cc_requests("/api/v1/hive/connect").await, 0);
 }
