@@ -1,10 +1,13 @@
-# Only Cargo files and crates/ go into the build context.
+# Only Cargo files, proto/ and crates/ go into the build context.
 target
 .git
 .idea
 .claude
 docs
 infra
+config
+# Private keys must never reach an image or a build cache.
+certs
 # The image already has the right Rust; with this file rustup would try
 # to install clippy and rustfmt inside the build.
 rust-toolchain.toml

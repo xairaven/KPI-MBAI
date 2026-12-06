@@ -1,0 +1,100 @@
+# The whole system in Docker: the lecturer's Communication Control, Redis and
+# map, our cc-gateway, three hives and Grafana LGTM.
+#
+#   just certs   # once: the CA and the mTLS certificates in certs/
+#   just up      # build and start everything
+#
+# Map: http://localhost:8081 · Grafana: http://localhost:3000 · CC: http://localhost:8080
+#
+# Hives 1 and 2 talk to CC through the gateway (HiveLink gRPC + mTLS); hive 3
+# directly over HTTP, like the lecturer's hive. Images: built from this
+# repository, or pulled from GHCR with `docker compose pull`.
+
+name: hivemind
+
+include:
+  - hiveemulator/docker-compose.yml
+  - observability/docker-compose.yml
+
+x-common: &common
+  restart: unless-stopped
+  # The private keys in certs/ are readable by their owner only (0600); run as
+  # the user who made them (`just up` passes the host's UID and GID).
+  user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+  volumes:
+    - ../certs:/certs:ro
+
+x-telemetry: &telemetry
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://lgtm:4318
+  OTEL_METRIC_EXPORT_INTERVAL: "10000"
+
+services:
+  cc-gateway:
+    <<: *common
+    image: ${REGISTRY:-ghcr.io/xairaven}/cc-gateway:${TAG:-latest}
+    build: { context: .., target: cc-gateway }
+    environment:
+      <<: *telemetry
+      GATEWAY_CC__URL: http://communication-control:8080
+      # CC calls hives back at cc-gateway:6000-6099 inside this network.
+      GATEWAY_CALLBACK__HOST: cc-gateway
+      GATEWAY_TLS__CERT: /certs/gateway.pem
+      GATEWAY_TLS__KEY: /certs/gateway.key
+      GATEWAY_TLS__CLIENT_CA: /certs/ca.pem
+    ports:
+      - "50051:50051"
+    depends_on: [communication-control, lgtm]
+
+  hive-1:
+    <<: *common
+    image: ${REGISTRY:-ghcr.io/xairaven}/hivemind-emulator:${TAG:-latest}
+    build: { context: .., target: hivemind }
+    environment:
+      <<: *telemetry
+      HIVEMIND_HIVE__ID: "1"
+      HIVEMIND_HIVE__INITIAL_LOCATION__LATITUDE: "48.7195"
+      HIVEMIND_HIVE__INITIAL_LOCATION__LONGITUDE: "38.0927"
+      HIVEMIND_LINK__TRANSPORT: grpc
+      HIVEMIND_LINK__GATEWAY__URL: https://cc-gateway:50051
+      HIVEMIND_LINK__GATEWAY__TLS__CA: /certs/ca.pem
+      HIVEMIND_LINK__GATEWAY__TLS__CERT: /certs/hive-1.pem
+      HIVEMIND_LINK__GATEWAY__TLS__KEY: /certs/hive-1.key
+      HIVEMIND_OVERRIDES__TELEMETRY_INTERVAL: 5s
+    ports:
+      - "5151:5149"
+    depends_on: [cc-gateway]
+
+  hive-2:
+    <<: *common
+    image: ${REGISTRY:-ghcr.io/xairaven}/hivemind-emulator:${TAG:-latest}
+    environment:
+      <<: *telemetry
+      HIVEMIND_HIVE__ID: "2"
+      HIVEMIND_HIVE__INITIAL_LOCATION__LATITUDE: "48.68"
+      HIVEMIND_HIVE__INITIAL_LOCATION__LONGITUDE: "38.04"
+      HIVEMIND_LINK__TRANSPORT: grpc
+      HIVEMIND_LINK__GATEWAY__URL: https://cc-gateway:50051
+      HIVEMIND_LINK__GATEWAY__TLS__CA: /certs/ca.pem
+      HIVEMIND_LINK__GATEWAY__TLS__CERT: /certs/hive-2.pem
+      HIVEMIND_LINK__GATEWAY__TLS__KEY: /certs/hive-2.key
+      HIVEMIND_OVERRIDES__TELEMETRY_INTERVAL: 5s
+    ports:
+      - "5152:5149"
+    depends_on: [cc-gateway, hive-1]
+
+  # Directly over HTTP: CC calls this container back at hive-3:5149.
+  hive-3:
+    restart: unless-stopped
+    image: ${REGISTRY:-ghcr.io/xairaven}/hivemind-emulator:${TAG:-latest}
+    environment:
+      <<: *telemetry
+      HIVEMIND_HIVE__ID: "3"
+      HIVEMIND_HIVE__INITIAL_LOCATION__LATITUDE: "48.71"
+      HIVEMIND_HIVE__INITIAL_LOCATION__LONGITUDE: "38.03"
+      HIVEMIND_LINK__TRANSPORT: http
+      HIVEMIND_LINK__CC__URL: http://communication-control:8080
+      HIVEMIND_LINK__CC__CALLBACK_HOST: hive-3
+      HIVEMIND_OVERRIDES__TELEMETRY_INTERVAL: 5s
+    ports:
+      - "5153:5149"
+    depends_on: [communication-control, hive-1]

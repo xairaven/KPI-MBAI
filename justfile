@@ -60,3 +60,15 @@ certs:
     cargo run -q -p hive-certs -- server --san localhost --san cc-gateway --san 127.0.0.1
     cargo run -q -p hive-certs -- client --hive-id 1
     cargo run -q -p hive-certs -- client --hive-id 2
+
+# The whole system in Docker (needs `just certs`): CC, map, gateway, 3 hives, Grafana
+up:
+    HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose -f infra/compose.yml up -d --build
+
+# Stop the whole system (data of Grafana stays in its volume)
+down:
+    docker compose -f infra/compose.yml down
+
+# Follow the logs of the gateway and the hives
+logs:
+    docker compose -f infra/compose.yml logs -f cc-gateway hive-1 hive-2 hive-3

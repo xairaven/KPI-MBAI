@@ -1,0 +1,39 @@
+# Formatting, lints, tests, dependency checks and the gRPC contract: the same
+# as `just ci` locally.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    env:
+      # nextest: report every failure, not only the first one.
+      NEXTEST_PROFILE: ci
+    steps:
+      - uses: actions/checkout@v7
+
+      # protoc and the well-known types for crates/hive-protocol/build.rs.
+      - name: Install protoc
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
+
+      # The toolchain comes from rust-toolchain.toml (rustup installs it on
+      # the first cargo call); the tools are prebuilt binaries.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-nextest,cargo-deny
+
+      # Compiled dependencies between runs.
+      - uses: Swatinem/rust-cache@v2
+
+      - run: just ci
