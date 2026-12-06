@@ -9,7 +9,7 @@ use tracing::{info, warn};
 
 use crate::{
     avoidance::PlanError,
-    geo,
+    geo, metrics,
     state::{Hive, SharedHive},
     telemetry::Trigger,
 };
@@ -40,6 +40,7 @@ pub fn handle(
     if result.is_ok() && matches!(command.kind, CommandKind::GetTelemetry) {
         trigger.fire();
     }
+    metrics::command(name, if result.is_ok() { "ok" } else { "refused" });
     match &result {
         Ok(telemetry) => {
             info!(command = name, state = ?telemetry.state, "command executed");

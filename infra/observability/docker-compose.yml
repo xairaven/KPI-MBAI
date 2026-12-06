@@ -15,6 +15,9 @@ services:
       - "4318:4318" # OTLP HTTP
     volumes:
       - lgtm-data:/data
+      # The HiveMind dashboard (Dashboards → HiveMind Emulator).
+      - ./dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/hivemind.yaml:ro
+      - ./dashboards:/otel-lgtm/dashboards/hivemind:ro
     restart: unless-stopped
 
 volumes:

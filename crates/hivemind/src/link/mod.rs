@@ -10,7 +10,10 @@ use hive_protocol::{
     convert,
     hivelink::GatewayMessage,
 };
+use tokio::time::Instant;
 use tonic::{Code, Streaming};
+
+use crate::metrics;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LinkError {
@@ -60,6 +63,14 @@ pub struct Connected {
 impl Link {
     /// Registers the hive at CC.
     pub async fn connect(&self, hive_id: &str) -> Result<Connected, LinkError> {
+        let started = Instant::now();
+        let result = self.connect_untimed(hive_id).await;
+        let outcome = if result.is_ok() { "ok" } else { "error" };
+        metrics::cc_request("connect", outcome, started.elapsed());
+        result
+    }
+
+    async fn connect_untimed(&self, hive_id: &str) -> Result<Connected, LinkError> {
         match self {
             Self::Grpc(gateway) => {
                 let session = gateway.connect(hive_id).await?;
@@ -104,6 +115,14 @@ impl Caller {
     /// Is Communication Control alive (HM-9)? Through the gateway, which
     /// probes CC; directly, with the same probe (CC has no ping endpoint).
     pub async fn ping(&mut self) -> Result<(), String> {
+        let started = Instant::now();
+        let result = self.ping_untimed().await;
+        let outcome = if result.is_ok() { "ok" } else { "error" };
+        metrics::cc_request("ping", outcome, started.elapsed());
+        result
+    }
+
+    async fn ping_untimed(&mut self) -> Result<(), String> {
         match self {
             Self::Grpc(caller) => {
                 caller.ping().await.map_err(|status| status.to_string())
@@ -114,6 +133,20 @@ impl Caller {
 
     /// `POST /api/v1/hive/telemetry`, directly or through the gateway (HM-3).
     pub async fn send_telemetry(
+        &mut self, telemetry: &Telemetry,
+    ) -> Result<(), SendError> {
+        let started = Instant::now();
+        let result = self.send_telemetry_untimed(telemetry).await;
+        let outcome = match &result {
+            Ok(()) => "ok",
+            Err(SendError::Forgotten) => "forgotten",
+            Err(SendError::Failed(_)) => "error",
+        };
+        metrics::cc_request("telemetry", outcome, started.elapsed());
+        result
+    }
+
+    async fn send_telemetry_untimed(
         &mut self, telemetry: &Telemetry,
     ) -> Result<(), SendError> {
         match self {

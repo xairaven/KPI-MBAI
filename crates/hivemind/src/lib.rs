@@ -9,6 +9,7 @@ mod commands;
 pub mod config;
 mod geo;
 mod link;
+mod metrics;
 mod movement;
 mod session;
 pub mod state;
@@ -48,6 +49,7 @@ pub async fn run_with(
         LinkConfig::Http { cc } => Link::Http(Direct::new(cc, port)?),
     };
     hive.update(|hive| hive.avoidance.margin_km = config.avoidance.margin_km);
+    let _gauges = metrics::observe(&hive);
     let accept_commands = matches!(link, Link::Http(_));
     // "Send the telemetry now": from the API and GetTelemetry to the session.
     let (trigger, requests) = telemetry::channel();

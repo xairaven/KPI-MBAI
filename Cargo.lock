@@ -801,6 +801,7 @@ dependencies = [
  "humantime-serde",
  "insta",
  "jiff",
+ "opentelemetry",
  "proptest",
  "reqwest",
  "serde",

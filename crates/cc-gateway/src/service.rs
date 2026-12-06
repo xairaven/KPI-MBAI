@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use hive_common::shutdown::CancellationToken;
+use hive_common::{observability::LATENCY_BUCKETS_S, shutdown::CancellationToken};
 use hive_protocol::{
     cc::{ConnectRequest, ConnectResponse},
     client::{CcClient, CcError},
@@ -15,8 +15,8 @@ use hive_protocol::{
         TelemetryAck, gateway_message, hive_link_server::HiveLink, hive_message,
     },
 };
-use opentelemetry::{global, metrics::Histogram};
-use tokio::{net::TcpListener, sync::mpsc};
+use opentelemetry::{KeyValue, global, metrics::Histogram};
+use tokio::{net::TcpListener, sync::mpsc, time::Instant};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
 use tracing::{Instrument as _, debug, info, info_span, warn};
@@ -40,6 +40,8 @@ pub struct HiveLinkService {
     callback: CallbackConfig,
     /// CC-11: how long a command from CC takes to reach the hive and back.
     command_duration: Histogram<f64>,
+    /// How long the gateway's own calls to CC take.
+    cc_duration: Histogram<f64>,
     /// The server's shutdown; every session's token is a child of it.
     shutdown: CancellationToken,
 }
@@ -49,18 +51,48 @@ impl HiveLinkService {
         cc: CcClient, registry: Arc<Registry>, callback: CallbackConfig,
         shutdown: CancellationToken,
     ) -> Self {
-        let command_duration = global::meter("cc-gateway")
+        let meter = global::meter("cc-gateway");
+        let command_duration = meter
             .f64_histogram("gateway.command.duration")
             .with_unit("s")
             .with_description("Time from a CC command to the hive's reply")
+            .with_boundaries(LATENCY_BUCKETS_S.to_vec())
+            .build();
+        let cc_duration = meter
+            .f64_histogram("gateway.cc.request.duration")
+            .with_unit("s")
+            .with_description("Calls of the gateway to Communication Control")
+            .with_boundaries(LATENCY_BUCKETS_S.to_vec())
             .build();
         Self {
             cc,
             registry,
             callback,
             command_duration,
+            cc_duration,
             shutdown,
         }
+    }
+
+    /// Runs a call to CC and records how long it took and how it ended.
+    async fn timed<T>(
+        &self, operation: &'static str, call: impl Future<Output = Result<T, CcError>>,
+    ) -> Result<T, CcError> {
+        let started = Instant::now();
+        let result = call.await;
+        let outcome = match &result {
+            Ok(_) => "ok",
+            Err(CcError::NotFound) => "not_found",
+            Err(_) => "error",
+        };
+        self.cc_duration.record(
+            started.elapsed().as_secs_f64(),
+            &[
+                KeyValue::new("operation", operation),
+                KeyValue::new("outcome", outcome),
+            ],
+        );
+        result
     }
 
     /// Opens a fresh callback port and registers the hive at CC under it.
@@ -88,7 +120,7 @@ impl HiveLinkService {
             hive_port: port,
             hive_id: connect.hive_id.clone(),
         };
-        match self.cc.connect(&request).await {
+        match self.timed("connect", self.cc.connect(&request)).await {
             Ok(response) if response.connect_result => Ok((port, listener, response)),
             Ok(_) => {
                 self.registry.release_port(port);
@@ -191,10 +223,13 @@ impl HiveLink for HiveLinkService {
         let telemetry = convert::telemetry_from(request.into_inner())
             .map_err(|error| Status::invalid_argument(error.to_string()))?;
 
-        let answer = self.cc.telemetry(&telemetry).await.map_err(|error| {
-            warn!(hive_id = %telemetry.hive_id, %error, "telemetry not delivered");
-            to_status(&error)
-        })?;
+        let answer = self
+            .timed("telemetry", self.cc.telemetry(&telemetry))
+            .await
+            .map_err(|error| {
+                warn!(hive_id = %telemetry.hive_id, %error, "telemetry not delivered");
+                to_status(&error)
+            })?;
         debug!(hive_id = %telemetry.hive_id, "telemetry forwarded");
         Ok(Response::new(TelemetryAck {
             timestamp: Some(convert::timestamp(answer.timestamp)),
@@ -205,10 +240,12 @@ impl HiveLink for HiveLinkService {
         &self, request: Request<PingRequest>,
     ) -> Result<Response<PingReply>, Status> {
         identity::verify(&request, &request.get_ref().hive_id)?;
-        self.cc.probe().await.map_err(|error: CcError| {
-            debug!(%error, "Communication Control does not answer");
-            to_status(&error)
-        })?;
+        self.timed("probe", self.cc.probe())
+            .await
+            .map_err(|error: CcError| {
+                debug!(%error, "Communication Control does not answer");
+                to_status(&error)
+            })?;
         Ok(Response::new(PingReply {
             status: "OK".to_owned(),
             timestamp: Some(convert::timestamp(jiff::Timestamp::now())),

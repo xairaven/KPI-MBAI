@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::{
     avoidance::{self, PlanError},
+    geo::Geo as _,
     movement,
 };
 
@@ -175,6 +176,19 @@ impl Hive {
         } else {
             Some(Progress::WaypointPassed(target))
         }
+    }
+
+    /// Distance left along the route, km (0 when standing).
+    pub fn remaining_km(&self) -> f64 {
+        let Some(mut from) = self.position else {
+            return 0.0;
+        };
+        let mut total = 0.0;
+        for &to in &self.route {
+            total += from.distance_km(to);
+            from = to;
+        }
+        total
     }
 
     /// Current telemetry; `None` while the hive has no position yet.

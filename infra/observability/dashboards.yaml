@@ -1,0 +1,9 @@
+# Grafana provisioning: dashboards from ./dashboards are loaded at start.
+apiVersion: 1
+
+providers:
+  - name: HiveMind
+    type: file
+    options:
+      path: /otel-lgtm/dashboards/hivemind
+      foldersFromFilesStructure: false

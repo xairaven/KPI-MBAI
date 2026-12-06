@@ -25,6 +25,12 @@ use tracing_subscriber::{
     util::SubscriberInitExt,
 };
 
+/// Bucket bounds for latency histograms, s: 1 ms … 10 s. The SDK default goes
+/// up to 10 000 and would put every call of ours into its first bucket.
+pub const LATENCY_BUCKETS_S: [f64; 13] = [
+    0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+];
+
 /// Log level used when `RUST_LOG` is not set.
 const DEFAULT_FILTER: &str = "info";
 /// Enables OTLP export when set.

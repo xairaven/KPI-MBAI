@@ -42,6 +42,14 @@ pub async fn serve(
 ) -> anyhow::Result<()> {
     let cc = CcClient::new(config.cc.url.clone(), config.cc.request_timeout)?;
     let registry = Arc::new(Registry::new(config.callback.ports()));
+    let sessions = Arc::clone(&registry);
+    let _sessions_gauge = opentelemetry::global::meter("cc-gateway")
+        .u64_observable_gauge("gateway.sessions")
+        .with_description("Hives connected to the gateway")
+        .with_callback(move |gauge| {
+            gauge.observe(u64::try_from(sessions.len()).unwrap_or(u64::MAX), &[]);
+        })
+        .build();
     let service =
         HiveLinkService::new(cc, registry, config.callback.clone(), shutdown.clone());
 
