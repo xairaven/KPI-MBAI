@@ -93,6 +93,11 @@ pub struct TlsConfig {
     /// The hive's client certificate and key.
     pub cert: String,
     pub key: String,
+    /// The name the gateway's certificate must carry, when the URL holds
+    /// another one (e.g. an IP address): `https://13.51.0.1:50051` with
+    /// `domain = "cc-gateway"`.
+    #[serde(default)]
+    pub domain: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

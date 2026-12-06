@@ -1,0 +1,10 @@
+# State: the real list of created resources, including the server's user data
+# with the gateway's private key.
+*.tfstate
+*.tfstate.*
+# Downloaded providers.
+.terraform/
+# Values specific to this machine (subscription id).
+*.tfvars
+# Saved plans (tofu plan -out).
+tfplan

@@ -2,7 +2,9 @@
 //! is replaced by a wiremock HTTP server, hives by test clients.
 //!
 //! nextest runs every test in its own process at the same time, and the
-//! gateway really opens its callback ports, so each test gets its own range.
+//! gateway really opens its callback ports, so each test gets its own range,
+//! below 32768: ports above are handed out by the kernel for outgoing
+//! connections and could be taken by another test meanwhile.
 
 #![allow(
     clippy::unwrap_used,
@@ -270,7 +272,7 @@ async fn run_hive(
 
 #[tokio::test]
 async fn connect_registers_the_hive_at_cc_with_a_callback_port() {
-    let gateway = Harness::with_cc(46_000, 15_000).await;
+    let gateway = Harness::with_cc(26_000, 15_000).await;
     let mut client = gateway.client("1").await;
 
     let (mut stream, _keep_open) = open_session(&mut client, "1").await.unwrap();
@@ -296,7 +298,7 @@ async fn connect_registers_the_hive_at_cc_with_a_callback_port() {
 
 #[tokio::test]
 async fn second_hive_gets_the_next_port() {
-    let gateway = Harness::with_cc(46_010, 15_000).await;
+    let gateway = Harness::with_cc(26_010, 15_000).await;
 
     let (_first, _keep_first) = open_session(&mut gateway.client("1").await, "1")
         .await
@@ -317,7 +319,7 @@ async fn second_hive_gets_the_next_port() {
 
 #[tokio::test]
 async fn certificate_of_another_hive_is_denied() {
-    let gateway = Harness::start(46_020).await;
+    let gateway = Harness::start(26_020).await;
     let mut client = gateway.client("1").await;
 
     let status = open_session(&mut client, "2").await.unwrap_err();
@@ -331,7 +333,7 @@ async fn certificate_of_another_hive_is_denied() {
 
 #[tokio::test]
 async fn connect_when_cc_is_down_is_unavailable() {
-    let gateway = Harness::start(46_030).await;
+    let gateway = Harness::start(26_030).await;
     gateway
         .cc_answers("POST", "/api/v1/hive/connect", ResponseTemplate::new(503))
         .await;
@@ -346,7 +348,7 @@ async fn connect_when_cc_is_down_is_unavailable() {
 
 #[tokio::test]
 async fn telemetry_is_forwarded_to_cc() {
-    let gateway = Harness::start(46_040).await;
+    let gateway = Harness::start(26_040).await;
     gateway
         .cc_answers(
             "POST",
@@ -377,7 +379,7 @@ async fn telemetry_is_forwarded_to_cc() {
 
 #[tokio::test]
 async fn telemetry_of_a_hive_cc_does_not_know_is_not_found() {
-    let gateway = Harness::start(46_050).await;
+    let gateway = Harness::start(26_050).await;
     gateway
         .cc_answers("POST", "/api/v1/hive/telemetry", ResponseTemplate::new(404))
         .await;
@@ -390,7 +392,7 @@ async fn telemetry_of_a_hive_cc_does_not_know_is_not_found() {
 
 #[tokio::test]
 async fn telemetry_for_another_hive_is_denied() {
-    let gateway = Harness::start(46_060).await;
+    let gateway = Harness::start(26_060).await;
     let mut client = gateway.client("1").await;
 
     let status = client.send_telemetry(telemetry("2")).await.unwrap_err();
@@ -400,7 +402,7 @@ async fn telemetry_for_another_hive_is_denied() {
 
 #[tokio::test]
 async fn ping_answers_only_when_cc_answers() {
-    let gateway = Harness::start(46_070).await;
+    let gateway = Harness::start(26_070).await;
     let mut client = gateway.client("1").await;
     let ping = || PingRequest {
         hive_id: "1".into(),
@@ -422,7 +424,7 @@ async fn ping_answers_only_when_cc_answers() {
 
 #[tokio::test]
 async fn ping_when_cc_fails_is_unavailable() {
-    let gateway = Harness::start(46_080).await;
+    let gateway = Harness::start(26_080).await;
     gateway
         .cc_answers("GET", "/api/v1/client/area", ResponseTemplate::new(500))
         .await;
@@ -443,7 +445,7 @@ async fn ping_when_cc_fails_is_unavailable() {
 
 #[tokio::test]
 async fn command_reaches_the_hive_and_cc_gets_its_telemetry() {
-    let gateway = Harness::with_cc(46_090, 15_000).await;
+    let gateway = Harness::with_cc(26_090, 15_000).await;
     let mut commands = run_hive(&gateway, "1", OBEDIENT).await;
 
     // Exactly what the lecturer's CC sends.
@@ -478,7 +480,7 @@ async fn command_reaches_the_hive_and_cc_gets_its_telemetry() {
 
 #[tokio::test]
 async fn each_hive_gets_only_its_own_commands() {
-    let gateway = Harness::with_cc(46_100, 15_000).await;
+    let gateway = Harness::with_cc(26_100, 15_000).await;
     let mut first = run_hive(&gateway, "1", OBEDIENT).await;
     let mut second = run_hive(&gateway, "2", OBEDIENT).await;
     let stop = json!({"commandType": "Stop", "StopImmediately": true, "CommandType": 1});
@@ -502,7 +504,7 @@ async fn each_hive_gets_only_its_own_commands() {
 
 #[tokio::test]
 async fn silent_hive_gives_cc_a_gateway_timeout() {
-    let gateway = Harness::with_cc(46_110, 15_000).await;
+    let gateway = Harness::with_cc(26_110, 15_000).await;
     let silent = Behaviour {
         reply_to_commands: false,
         reply_to_pings: true,
@@ -518,7 +520,7 @@ async fn silent_hive_gives_cc_a_gateway_timeout() {
 
 #[tokio::test]
 async fn malformed_command_is_a_bad_request() {
-    let gateway = Harness::with_cc(46_120, 15_000).await;
+    let gateway = Harness::with_cc(26_120, 15_000).await;
     let _commands = run_hive(&gateway, "1", OBEDIENT).await;
 
     let response = gateway
@@ -546,7 +548,7 @@ async fn wait_until_closed(port: u16) {
 
 #[tokio::test]
 async fn callback_port_closes_when_the_hive_disconnects() {
-    let gateway = Harness::with_cc(46_130, 15_000).await;
+    let gateway = Harness::with_cc(26_130, 15_000).await;
     let mut client = gateway.client("1").await;
     let (stream, sender) = open_session(&mut client, "1").await.unwrap();
     assert!(
@@ -563,7 +565,7 @@ async fn callback_port_closes_when_the_hive_disconnects() {
 #[tokio::test]
 async fn hive_that_ignores_pings_is_dropped_after_ten() {
     // Pings every 50 ms: ten are missed after about half a second.
-    let gateway = Harness::with_cc(46_140, 50).await;
+    let gateway = Harness::with_cc(26_140, 50).await;
     let mut client = gateway.client("1").await;
     let (mut stream, _keep_open) = open_session(&mut client, "1").await.unwrap();
 
@@ -590,7 +592,7 @@ async fn hive_that_ignores_pings_is_dropped_after_ten() {
 
 #[tokio::test]
 async fn hive_that_answers_pings_stays_connected() {
-    let gateway = Harness::with_cc(46_150, 50).await;
+    let gateway = Harness::with_cc(26_150, 50).await;
     let _commands = run_hive(&gateway, "1", OBEDIENT).await;
 
     // Twice as long as it takes to drop a silent hive.
@@ -604,7 +606,7 @@ async fn hive_that_answers_pings_stays_connected() {
 
 #[tokio::test]
 async fn shutdown_ends_open_sessions_instead_of_waiting_for_them() {
-    let mut gateway = Harness::with_cc(46_160, 15_000).await;
+    let mut gateway = Harness::with_cc(26_160, 15_000).await;
     let mut client = gateway.client("1").await;
     let (mut stream, _keep_open) = open_session(&mut client, "1").await.unwrap();
     stream.message().await.unwrap(); // ConnectAck

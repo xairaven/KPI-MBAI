@@ -19,6 +19,8 @@ transport = "grpc"
 [link.gateway]
 url = "https://localhost:50051"
 tls = { ca = "certs/ca.pem", cert = "certs/hive-1.pem", key = "certs/hive-1.key" }
+# When the URL holds an IP: the name to check the gateway's certificate against.
+# tls.domain = "cc-gateway"
 
 # [link]
 # transport = "http"

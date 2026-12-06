@@ -1,0 +1,104 @@
+#cloud-config
+# The server: the lecturer's system (Redis, Communication Control, map) and our
+# cc-gateway in Docker Compose, behind Caddy for HTTPS.
+#
+#   https://${domain}/          the map (Caddy → map-client)
+#   https://${domain}/api/...   Communication Control (Caddy → communication-control:8080)
+#   ${domain}:50051             HiveLink gRPC with mutual TLS (cc-gateway)
+#
+# Redis and CC's port 8080 stay inside Docker.
+
+package_update: true
+packages:
+  - docker.io
+  - docker-compose-v2
+
+write_files:
+  # The gateway's certificate and key, and the CA its clients must come from.
+%{ for name, content in certs ~}
+  - path: /opt/hivemind/certs/${name}
+    permissions: "${endswith(name, ".key") ? "0600" : "0644"}"
+    content: ${jsonencode(content)}
+%{ endfor ~}
+
+  # The map calls Communication Control through Caddy, over HTTPS.
+  - path: /opt/hivemind/map-config.json
+    content: |
+      {
+          "API": "https://${domain}/api/v1/client"
+      }
+
+  - path: /opt/hivemind/Caddyfile
+    content: |
+      # Caddy gets and renews the certificate itself (Let's Encrypt, ZeroSSL).
+      ${domain} {
+          handle /api/* {
+              reverse_proxy communication-control:8080
+          }
+          handle /swagger* {
+              reverse_proxy communication-control:8080
+          }
+          handle {
+              reverse_proxy map-client:80
+          }
+      }
+
+  - path: /opt/hivemind/docker-compose.yml
+    content: |
+      name: hivemind
+
+      services:
+        redis:
+          image: redis:7
+          restart: unless-stopped
+
+        communication-control:
+          image: registry.gitlab.com/kzotkin/hiveemulator/communication-control
+          restart: unless-stopped
+          environment:
+            Redis__ConnectionString: "redis:6379"
+          depends_on: [redis]
+
+        map-client:
+          image: registry.gitlab.com/kzotkin/hiveemulator/map-client
+          restart: unless-stopped
+          volumes:
+            - ./map-config.json:/usr/share/nginx/html/config.json:ro
+          depends_on: [communication-control]
+
+        cc-gateway:
+          image: ghcr.io/${image_owner}/cc-gateway:${image_tag}
+          restart: unless-stopped
+          environment:
+            GATEWAY_CC__URL: http://communication-control:8080
+            # CC calls the hives back at cc-gateway:6000-6099 inside Docker.
+            GATEWAY_CALLBACK__HOST: cc-gateway
+            GATEWAY_TLS__CERT: /certs/gateway.pem
+            GATEWAY_TLS__KEY: /certs/gateway.key
+            GATEWAY_TLS__CLIENT_CA: /certs/ca.pem
+          volumes:
+            - ./certs:/certs:ro
+          ports:
+            - "50051:50051"
+          depends_on: [communication-control]
+
+        caddy:
+          image: caddy:2.11.9
+          restart: unless-stopped
+          ports:
+            - "80:80"
+            - "443:443"
+          volumes:
+            - ./Caddyfile:/etc/caddy/Caddyfile:ro
+            - caddy-data:/data
+          depends_on: [communication-control, map-client]
+
+      volumes:
+        caddy-data:
+
+runcmd:
+  # The gateway image runs as the distroless "nonroot" user (UID 65532).
+  - chown -R 65532:65532 /opt/hivemind/certs
+  - systemctl enable --now docker
+  - usermod -aG docker ubuntu
+  - cd /opt/hivemind && docker compose up -d

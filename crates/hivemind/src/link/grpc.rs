@@ -161,7 +161,12 @@ impl Caller {
 
 fn client_tls(config: &TlsConfig) -> anyhow::Result<ClientTlsConfig> {
     let read = |path: &str| fs::read(path).with_context(|| format!("cannot read {path}"));
-    Ok(ClientTlsConfig::new()
+    let tls = ClientTlsConfig::new()
         .ca_certificate(Certificate::from_pem(read(&config.ca)?))
-        .identity(Identity::from_pem(read(&config.cert)?, read(&config.key)?)))
+        .identity(Identity::from_pem(read(&config.cert)?, read(&config.key)?));
+    // Verify the certificate against this name instead of the URL's host.
+    Ok(match &config.domain {
+        Some(domain) => tls.domain_name(domain),
+        None => tls,
+    })
 }
